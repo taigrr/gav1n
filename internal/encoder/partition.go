@@ -1,0 +1,103 @@
+package encoder
+
+import (
+	"math"
+
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+// searchPartition finds the best partitioning of the node at (r, c) of size
+// bsize and leaves it coded. It returns the RD cost.
+func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
+	if r >= fe.miRows || c >= fe.miCols {
+		return 0
+	}
+	if bsize < spec.BLOCK_8X8 {
+		return fe.searchBlock(r, c, bsize, depth+1)
+	}
+	num4x4 := int(spec.Num_4x4_Blocks_Wide[bsize])
+	half := num4x4 >> 1
+	hasRows := r+half < fe.miRows
+	hasCols := c+half < fe.miCols
+	ctx := fe.grid.partitionCtx(r, c, bsize)
+	entry := &fe.snaps[depth][0]
+	best := &fe.snaps[depth][1]
+	entry.save(fe, r, c, bsize, 7, false, nil)
+	bestJ := int64(math.MaxInt64)
+	bestP := -1
+	splitSize := int(spec.Partition_Subsize[spec.PARTITION_SPLIT][bsize])
+	try := func(p int) {
+		if fe.numPlanes > 1 && spec.Subsampled_Size[spec.Partition_Subsize[p][bsize]][fe.subX][fe.subY] == spec.BLOCK_INVALID {
+			return
+		}
+		entry.restore(fe)
+		cnt := fe.countSink()
+		writePartition(&cnt, &fe.cdf, bsize, ctx, hasRows, hasCols, p)
+		j := fe.rd(cnt.cost, 0)
+		if j >= bestJ {
+			return
+		}
+		j += fe.evalPartition(r, c, bsize, p, half, hasRows, hasCols, depth+1, bestJ-j)
+		if j < bestJ {
+			bestJ, bestP = j, p
+			best.save(fe, r, c, bsize, 7, true, entry)
+		}
+	}
+	canSplit := splitSize >= fe.sp.minBsize || bsize == spec.BLOCK_8X8 && fe.sp.minBsize <= spec.BLOCK_4X4
+	switch {
+	case hasRows && hasCols:
+		if bsize <= fe.sp.maxBsize {
+			try(spec.PARTITION_NONE)
+			if fe.sp.rect {
+				try(spec.PARTITION_HORZ)
+				try(spec.PARTITION_VERT)
+			}
+		}
+		if canSplit || bestP < 0 {
+			try(spec.PARTITION_SPLIT)
+		}
+	case hasCols:
+		if bsize <= fe.sp.maxBsize {
+			try(spec.PARTITION_HORZ)
+		}
+		try(spec.PARTITION_SPLIT)
+	case hasRows:
+		if bsize <= fe.sp.maxBsize {
+			try(spec.PARTITION_VERT)
+		}
+		try(spec.PARTITION_SPLIT)
+	default:
+		try(spec.PARTITION_SPLIT)
+	}
+	best.restore(fe)
+	fe.part[spec.Mi_Width_Log2[bsize]][r*fe.miCols+c] = uint8(bestP)
+	return bestJ
+}
+
+func (fe *frameEnc[P]) evalPartition(r, c, bsize, p, half int, hasRows, hasCols bool, depth int, budget int64) int64 {
+	subSize := int(spec.Partition_Subsize[p][bsize])
+	var j int64
+	switch p {
+	case spec.PARTITION_NONE:
+		j = fe.searchBlock(r, c, subSize, depth)
+	case spec.PARTITION_HORZ:
+		j = fe.searchBlock(r, c, subSize, depth)
+		if hasRows && j < budget {
+			j += fe.searchBlock(r+half, c, subSize, depth)
+		}
+	case spec.PARTITION_VERT:
+		j = fe.searchBlock(r, c, subSize, depth)
+		if hasCols && j < budget {
+			j += fe.searchBlock(r, c+half, subSize, depth)
+		}
+	case spec.PARTITION_SPLIT:
+		j = fe.searchPartition(r, c, subSize, depth)
+		for _, o := range [3][2]int{{0, half}, {half, 0}, {half, half}} {
+			if j >= budget {
+				break
+			}
+			j += fe.searchPartition(r+o[0], c+o[1], subSize, depth)
+		}
+	}
+	return j
+}

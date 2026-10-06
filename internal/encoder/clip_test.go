@@ -1,0 +1,110 @@
+package encoder
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/taigrr/gav1n/internal/y4m"
+)
+
+// TestClip encodes a y4m clip given by GAV1N_Y4M (frames GAV1N_FRAMES,
+// qindex GAV1N_Q, speed GAV1N_SPEED) and reports size / PSNR / speed. With
+// aomdec available the output is verified against the recon.
+func TestClip(t *testing.T) {
+	path := os.Getenv("GAV1N_Y4M")
+	if path == "" {
+		t.Skip("GAV1N_Y4M not set")
+	}
+	envInt := func(k string, d int) int {
+		if v, err := strconv.Atoi(os.Getenv(k)); err == nil {
+			return v
+		}
+		return d
+	}
+	nFrames := envInt("GAV1N_FRAMES", 5)
+	q := envInt("GAV1N_Q", 120)
+	speed := envInt("GAV1N_SPEED", 6)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r, err := y4m.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := r.Header
+	if h.BitDepth != 8 || h.Chroma != y4m.C420 {
+		t.Skip("only 8-bit 420 here")
+	}
+	enc, err := New(Config{Width: h.Width, Height: h.Height, BitDepth: 8, SubX: 1, SubY: 1, Speed: speed, QIndex: q, KeyInt: envInt("GAV1N_KEYINT", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tus [][]byte
+	var rawRec bytes.Buffer
+	var totSSE float64
+	var totN int
+	total := 0
+	start := time.Now()
+	var buf []byte
+	for i := 0; i < nFrames; i++ {
+		buf, err = r.ReadFrame(buf)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl := h.Planes(buf)
+		cw, _ := h.ChromaSize()
+		pic := Picture{Pix8: pl, Stride: [3]int{h.Width, cw, cw}}
+		tu, err := enc.EncodeFrame(&pic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tus = append(tus, tu)
+		total += len(tu)
+		for p := 0; p < 3; p++ {
+			rec, w, hh := enc.Recon(p)
+			for y := 0; y < hh; y++ {
+				for x := 0; x < w; x++ {
+					d := float64(pl[p][y*pic.Stride[p]+x]) - float64(rec[y*w+x])
+					totSSE += d * d
+					totN++
+					rawRec.WriteByte(byte(rec[y*w+x]))
+				}
+			}
+		}
+	}
+	el := time.Since(start)
+	n := len(tus)
+	ps := 10 * math.Log10(255*255*float64(totN)/totSSE)
+	fmt.Printf("gav1n q=%d speed=%d frames=%d bytes=%d kbps@30=%.1f psnr=%.3f fps=%.2f\n", q, speed, n, total,
+		float64(total)*8*30/float64(n)/1000, ps, float64(n)/el.Seconds())
+	dir := t.TempDir()
+	out := filepath.Join(dir, "o.ivf")
+	writeIVF(t, out, h.Width, h.Height, tus)
+	if keep := os.Getenv("GAV1N_OUT"); keep != "" {
+		b, _ := os.ReadFile(out)
+		os.WriteFile(keep, b, 0o644)
+	}
+	if p, err := exec.LookPath("aomdec"); err == nil {
+		yuv := filepath.Join(dir, "o.yuv")
+		if b, err := exec.Command(p, "--rawvideo", "-o", yuv, out).CombinedOutput(); err != nil {
+			t.Fatalf("aomdec: %v %s", err, b)
+		}
+		got, _ := os.ReadFile(yuv)
+		if !bytes.Equal(got, rawRec.Bytes()) {
+			t.Fatalf("aomdec mismatch")
+		}
+	}
+}

@@ -1,0 +1,242 @@
+package gav1n
+
+import (
+	"fmt"
+
+	"github.com/taigrr/gav1n/internal/encoder"
+)
+
+// RateControl selects the encoder rate control mode.
+type RateControl int
+
+// Rate control modes.
+const (
+	// RateCQP encodes every frame at a constant quantizer.
+	RateCQP RateControl = iota
+	// RateCRF targets constant perceptual quality.
+	RateCRF
+	// RateVBR targets an average bitrate.
+	RateVBR
+	// RateCBR targets a constant bitrate.
+	RateCBR
+)
+
+// Tune selects the distortion metric the encoder optimizes for.
+type Tune int
+
+// Tuning modes.
+const (
+	TunePSNR Tune = iota
+	TuneSSIM
+)
+
+// EncoderOptions configures an Encoder.
+type EncoderOptions struct {
+	Width, Height int
+	// BitDepth is 8, 10 or 12 (0 = 8).
+	BitDepth int
+	Format   ChromaFormat
+	// Speed trades quality for speed, 1 (slowest) .. 10 (fastest);
+	// 0 selects the default (6).
+	Speed int
+	// RateControl selects the rate control mode.
+	RateControl RateControl
+	// Quality is the quantizer for CQP/CRF, 0..63 as in aomenc --cq-level
+	// (0 = default 32 unless Lossless).
+	Quality int
+	// Lossless forces lossless coding (qindex 0).
+	Lossless bool
+	// BitrateKbps is the target bitrate for VBR/CBR.
+	BitrateKbps int
+	// KeyframeInterval is the maximum distance between keyframes (0 = 9999).
+	KeyframeInterval int
+	// Threads bounds worker goroutines (0 = GOMAXPROCS).
+	Threads int
+	Tune    Tune
+	// FrameRateNum/FrameRateDen give the frame rate (default 30/1).
+	FrameRateNum, FrameRateDen int
+	// Color is written into the sequence header when any field is non-zero.
+	Color ColorInfo
+}
+
+// Packet is one coded temporal unit.
+type Packet struct {
+	Data     []byte
+	PTS      int64
+	Keyframe bool
+}
+
+// Encoder encodes frames into AV1 temporal units.
+type Encoder struct {
+	opts   EncoderOptions
+	enc    *encoder.Encoder
+	closed bool
+}
+
+var quantizerToQIndex = [64]int{
+	0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48,
+	52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100,
+	104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152,
+	156, 160, 164, 168, 172, 176, 180, 184, 188, 192, 196, 200, 204,
+	208, 212, 216, 220, 224, 228, 232, 236, 240, 244, 249, 255,
+}
+
+// QualityToQIndex maps an aomenc-style quantizer (0..63) to a qindex (0..255).
+func QualityToQIndex(q int) int {
+	return quantizerToQIndex[max(0, min(63, q))]
+}
+
+// NewEncoder returns an encoder configured by o.
+func NewEncoder(o EncoderOptions) (*Encoder, error) {
+	if o.BitDepth == 0 {
+		o.BitDepth = 8
+	}
+	if o.Speed == 0 {
+		o.Speed = 6
+	}
+	if o.Speed < 0 || o.Speed > 10 {
+		return nil, fmt.Errorf("%w: speed %d", encoder.ErrConfig, o.Speed)
+	}
+	if o.Quality == 0 && !o.Lossless {
+		o.Quality = 32
+	}
+	if o.Quality < 0 || o.Quality > 63 {
+		return nil, fmt.Errorf("%w: quality %d", encoder.ErrConfig, o.Quality)
+	}
+	if o.KeyframeInterval <= 0 {
+		o.KeyframeInterval = 9999
+	}
+	if o.FrameRateNum <= 0 || o.FrameRateDen <= 0 {
+		o.FrameRateNum, o.FrameRateDen = 30, 1
+	}
+	if o.Format < Chroma420 || o.Format > Chroma400 {
+		return nil, fmt.Errorf("%w: format %d", ErrUnsupported, o.Format)
+	}
+	if (o.RateControl == RateVBR || o.RateControl == RateCBR) && o.BitrateKbps <= 0 {
+		return nil, fmt.Errorf("%w: bitrate required for VBR/CBR", encoder.ErrConfig)
+	}
+	var rc int
+	switch o.RateControl {
+	case RateCQP:
+		rc = encoder.RCCQP
+	case RateCRF:
+		rc = encoder.RCCRF
+	case RateVBR:
+		rc = encoder.RCVBR
+	case RateCBR:
+		rc = encoder.RCCBR
+	default:
+		return nil, fmt.Errorf("%w: rate control %d", encoder.ErrConfig, o.RateControl)
+	}
+	qidx := QualityToQIndex(o.Quality)
+	if o.Lossless {
+		qidx = 0
+	}
+	subX, subY := o.Format.subsampling()
+	c := o.Color
+	cfg := encoder.Config{
+		Width: o.Width, Height: o.Height, BitDepth: o.BitDepth,
+		SubX: subX, SubY: subY, Mono: o.Format == Chroma400,
+		Speed: o.Speed, QIndex: qidx, KeyInt: o.KeyframeInterval,
+		RateControl: rc, BitrateKbps: o.BitrateKbps,
+		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
+		Threads:        o.Threads,
+		ColorDescribed: c.Primaries != 0 || c.Transfer != 0 || c.Matrix != 0,
+		Primaries:      c.Primaries, Transfer: c.Transfer, Matrix: c.Matrix,
+		ChromaSamplePosition: c.ChromaSamplePosition,
+	}
+	if c.FullRange {
+		cfg.ColorRange = 1
+	}
+	enc, err := encoder.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Encoder{opts: o, enc: enc}, nil
+}
+
+// Encode encodes f (using f.PTS) and returns zero or more packets.
+func (e *Encoder) Encode(f *Frame) ([]Packet, error) {
+	if e.closed {
+		return nil, ErrClosed
+	}
+	if f == nil {
+		return nil, fmt.Errorf("%w: nil frame", encoder.ErrConfig)
+	}
+	o := &e.opts
+	if f.Width != o.Width || f.Height != o.Height || f.BitDepth != o.BitDepth || f.Format != o.Format {
+		return nil, fmt.Errorf("%w: frame %dx%d %d-bit %v does not match encoder %dx%d %d-bit %v",
+			encoder.ErrConfig, f.Width, f.Height, f.BitDepth, f.Format, o.Width, o.Height, o.BitDepth, o.Format)
+	}
+	subX, subY := o.Format.subsampling()
+	var pic encoder.Picture
+	for p := 0; p < f.NumPlanes(); p++ {
+		w, h := o.Width, o.Height
+		if p > 0 {
+			w, h = (w+subX)>>subX, (h+subY)>>subY
+		}
+		pl := &f.Planes[p]
+		if pl.Stride < w {
+			return nil, fmt.Errorf("%w: plane %d stride %d < width %d", encoder.ErrConfig, p, pl.Stride, w)
+		}
+		need := (h-1)*pl.Stride + w
+		if o.BitDepth == 8 {
+			if len(pl.Pix8) < need {
+				return nil, fmt.Errorf("%w: plane %d too small", encoder.ErrConfig, p)
+			}
+			pic.Pix8[p] = pl.Pix8
+		} else {
+			if len(pl.Pix16) < need {
+				return nil, fmt.Errorf("%w: plane %d too small", encoder.ErrConfig, p)
+			}
+			pic.Pix16[p] = pl.Pix16
+		}
+		pic.Stride[p] = pl.Stride
+	}
+	pkts, err := e.enc.Encode(&pic, f.PTS)
+	if err != nil {
+		return nil, err
+	}
+	return convertPackets(pkts), nil
+}
+
+// Flush drains any delayed packets at end of stream.
+func (e *Encoder) Flush() ([]Packet, error) {
+	if e.closed {
+		return nil, ErrClosed
+	}
+	pkts, err := e.enc.Flush()
+	if err != nil {
+		return nil, err
+	}
+	return convertPackets(pkts), nil
+}
+
+// SequenceHeader returns the sequence header OBU (e.g. for an av1C box).
+func (e *Encoder) SequenceHeader() []byte {
+	if e.closed {
+		return nil
+	}
+	return e.enc.SequenceHeader()
+}
+
+// Close releases the encoder. Subsequent calls return ErrClosed.
+func (e *Encoder) Close() error {
+	if e.closed {
+		return ErrClosed
+	}
+	e.closed = true
+	e.enc = nil
+	return nil
+}
+
+func convertPackets(in []encoder.Packet) []Packet {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Packet, len(in))
+	for i, p := range in {
+		out[i] = Packet{Data: p.Data, PTS: p.PTS, Keyframe: p.Keyframe}
+	}
+	return out
+}

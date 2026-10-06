@@ -11,7 +11,7 @@ AVX-512) and arm64 (NEON), with portable scalar fallbacks.
 | Decoder: profiles 0/1/2, 8/10/12-bit, 4:0:0 / 4:2:0 / 4:2:2 / 4:4:4 | Bit-exact with libaom on the tested conformance set |
 | Tools: intra (all modes, CfL, palette, filter-intra, intrabc), inter (compound, wedge, diff-weighted, distance, inter-intra, OBMC, warped & global motion, scaled references), superres, deblocking, CDEF, loop restoration, film grain, segmentation, delta q/lf, quantizer matrices, multiple tiles | Implemented |
 | Threading | Parallel tile decoding |
-| Encoder | In progress (not yet in the repository) |
+| Encoder | In progress: intra + single-reference inter, RD search, deblocking and CDEF search |
 
 ## Usage
 
@@ -75,10 +75,10 @@ go run ./internal/tools/fetchvectors -filter b10 # a subset
 
 | Package | Purpose |
 |---|---|
-| `gav1n` | Public decoder API |
+| `gav1n` | Public decoder and encoder API |
 | `ivf`, `obu` | IVF container and OBU / Annex B utilities |
 | `internal/decoder` | Bitstream parsing, mode info, MV prediction, reconstruction, post filters |
 | `internal/dsp/*` | Transform, prediction and filter kernels (scalar + SIMD) |
 | `internal/spec` | Constants and tables generated from the AV1 specification |
 | `internal/entropy` | Arithmetic decoder / encoder |
-| `cmd/gav1ndec` | Command-line decoder |
+| `cmd/gav1ndec`, `cmd/gav1nenc` | Command-line decoder and encoder |

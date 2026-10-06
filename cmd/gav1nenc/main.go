@@ -1,0 +1,313 @@
+// Command gav1nenc encodes a Y4M file to AV1 in an IVF container.
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"os"
+	"time"
+
+	"github.com/taigrr/gav1n"
+	"github.com/taigrr/gav1n/internal/y4m"
+	"github.com/taigrr/gav1n/ivf"
+)
+
+type psnrState struct {
+	dec     *gav1n.Decoder
+	queue   []*gav1n.Frame
+	sum     [4]float64
+	n       int
+	quiet   bool
+	maxVal  float64
+	nplanes int
+}
+
+func main() {
+	log.SetFlags(0)
+	in := flag.String("i", "", "input .y4m file")
+	out := flag.String("o", "", "output .ivf file")
+	speed := flag.Int("speed", 6, "speed preset 0..10")
+	cq := flag.Int("cq-level", 32, "quantizer 0..63 for q/cq modes")
+	crf := flag.Int("crf", -1, "alias for --cq-level with --end-usage=cq")
+	endUsage := flag.String("end-usage", "q", "rate control: q, cq, vbr, cbr")
+	bitrate := flag.Int("target-bitrate", 0, "target bitrate in kbps (vbr/cbr)")
+	kf := flag.Int("kf-max-dist", 0, "maximum keyframe interval (0 = default)")
+	limit := flag.Int("limit", 0, "stop after N frames (0 = all)")
+	threads := flag.Int("threads", 0, "worker threads (0 = GOMAXPROCS)")
+	lossless := flag.Bool("lossless", false, "lossless encoding")
+	doPSNR := flag.Bool("psnr", false, "print per-frame and average PSNR")
+	quiet := flag.Bool("q", false, "quiet")
+	flag.Parse()
+	args := flag.Args()
+	if *in == "" && len(args) > 0 {
+		*in, args = args[0], args[1:]
+	}
+	if *out == "" && len(args) > 0 {
+		*out, args = args[0], args[1:]
+	}
+	if *in == "" || *out == "" || len(args) > 0 {
+		log.Fatal("usage: gav1nenc [flags] -i input.y4m -o output.ivf")
+	}
+
+	opts := gav1n.EncoderOptions{
+		Speed: *speed, Quality: *cq, Lossless: *lossless,
+		BitrateKbps: *bitrate, KeyframeInterval: *kf, Threads: *threads,
+	}
+	if *speed == 0 {
+		opts.Speed = 1
+	}
+	switch *endUsage {
+	case "q":
+		opts.RateControl = gav1n.RateCQP
+	case "cq":
+		opts.RateControl = gav1n.RateCRF
+	case "vbr":
+		opts.RateControl = gav1n.RateVBR
+	case "cbr":
+		opts.RateControl = gav1n.RateCBR
+	default:
+		log.Fatalf("unknown --end-usage %q", *endUsage)
+	}
+	if *crf >= 0 {
+		opts.Quality = *crf
+		if *endUsage == "q" {
+			opts.RateControl = gav1n.RateCRF
+		}
+	}
+	if opts.Quality == 0 && !*lossless {
+		opts.Lossless = true
+	}
+
+	inf, err := os.Open(*in)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer inf.Close()
+	yr, err := y4m.NewReader(bufio.NewReaderSize(inf, 1<<20))
+	if err != nil {
+		log.Fatal(err)
+	}
+	h := yr.Header
+	if h.BitDepth != 8 && h.BitDepth != 10 && h.BitDepth != 12 {
+		log.Fatalf("unsupported bit depth %d", h.BitDepth)
+	}
+	opts.Width, opts.Height, opts.BitDepth = h.Width, h.Height, h.BitDepth
+	switch h.Chroma {
+	case y4m.C420:
+		opts.Format = gav1n.Chroma420
+	case y4m.C422:
+		opts.Format = gav1n.Chroma422
+	case y4m.C444:
+		opts.Format = gav1n.Chroma444
+	case y4m.Mono:
+		opts.Format = gav1n.Chroma400
+	}
+	opts.FrameRateNum, opts.FrameRateDen = h.FPSNum, h.FPSDen
+	if opts.FrameRateNum <= 0 || opts.FrameRateDen <= 0 {
+		opts.FrameRateNum, opts.FrameRateDen = 30, 1
+	}
+	opts.Color.FullRange = h.ColorRange == "FULL"
+
+	enc, err := gav1n.NewEncoder(opts)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer enc.Close()
+
+	of, err := os.Create(*out)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer of.Close()
+	bw := bufio.NewWriterSize(of, 1<<20)
+	iw, err := ivf.NewWriter(bw, ivf.Header{
+		FourCC: [4]byte{'A', 'V', '0', '1'},
+		Width:  uint16(h.Width), Height: uint16(h.Height),
+		TimebaseDen: uint32(opts.FrameRateNum), TimebaseNum: uint32(opts.FrameRateDen),
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	var ps *psnrState
+	if *doPSNR {
+		dec, err := gav1n.NewDecoder(gav1n.DecoderOptions{})
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer dec.Close()
+		ps = &psnrState{dec: dec, quiet: *quiet, maxVal: float64(int(1)<<h.BitDepth - 1), nplanes: 3}
+		if opts.Format == gav1n.Chroma400 {
+			ps.nplanes = 1
+		}
+	}
+
+	var totalBytes int64
+	write := func(pkts []gav1n.Packet) {
+		for _, p := range pkts {
+			if err := iw.WriteFrame(p.PTS, p.Data); err != nil {
+				log.Fatal(err)
+			}
+			totalBytes += int64(len(p.Data))
+			if ps != nil {
+				ps.feed(p.Data)
+			}
+		}
+	}
+
+	start := time.Now()
+	var buf []byte
+	n := 0
+	for *limit == 0 || n < *limit {
+		buf, err = yr.ReadFrame(buf)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		f := frameFromY4M(h, opts.Format, buf)
+		f.PTS = int64(n)
+		if ps != nil {
+			ps.queue = append(ps.queue, frameFromY4M(h, opts.Format, append([]byte(nil), buf...)))
+		}
+		pkts, err := enc.Encode(f)
+		if err != nil {
+			log.Fatalf("frame %d: %v", n, err)
+		}
+		write(pkts)
+		n++
+	}
+	pkts, err := enc.Flush()
+	if err != nil {
+		log.Fatal(err)
+	}
+	write(pkts)
+	if err := iw.Close(); err != nil {
+		log.Fatal(err)
+	}
+	if err := bw.Flush(); err != nil {
+		log.Fatal(err)
+	}
+	el := time.Since(start)
+	if !*quiet {
+		kbps := 0.0
+		if n > 0 {
+			kbps = float64(totalBytes) * 8 / 1000 / (float64(n) * float64(opts.FrameRateDen) / float64(opts.FrameRateNum))
+		}
+		fmt.Fprintf(os.Stderr, "%d frames, %d bytes, %.2f kb/s, %.2f fps\n",
+			n, totalBytes, kbps, float64(n)/el.Seconds())
+	}
+	if ps != nil {
+		ps.report()
+	}
+}
+
+func frameFromY4M(h y4m.Header, format gav1n.ChromaFormat, buf []byte) *gav1n.Frame {
+	f := &gav1n.Frame{Width: h.Width, Height: h.Height, BitDepth: h.BitDepth, Format: format}
+	planes := h.Planes(buf)
+	cw, ch := h.ChromaSize()
+	np := f.NumPlanes()
+	for p := 0; p < np; p++ {
+		w, ht := h.Width, h.Height
+		if p > 0 {
+			w, ht = cw, ch
+		}
+		pl := &f.Planes[p]
+		pl.Width, pl.Height, pl.Stride = w, ht, w
+		if h.BitDepth == 8 {
+			pl.Pix8 = planes[p]
+		} else {
+			src := planes[p]
+			pl.Pix16 = make([]uint16, w*ht)
+			for i := range pl.Pix16 {
+				pl.Pix16[i] = binary.LittleEndian.Uint16(src[2*i:])
+			}
+		}
+	}
+	return f
+}
+
+func (s *psnrState) feed(tu []byte) {
+	if err := s.dec.Decode(tu); err != nil {
+		log.Fatalf("psnr decode: %v", err)
+	}
+	for {
+		f, err := s.dec.NextFrame()
+		if errors.Is(err, gav1n.ErrNeedMoreData) {
+			return
+		}
+		if err != nil {
+			log.Fatalf("psnr decode: %v", err)
+		}
+		if len(s.queue) == 0 {
+			log.Fatal("psnr: decoder produced more frames than input")
+		}
+		src := s.queue[0]
+		s.queue = s.queue[1:]
+		var mse [4]float64
+		var all, cnt float64
+		for p := 0; p < s.nplanes; p++ {
+			se, c := planeSSE(&src.Planes[p], &f.Planes[p], src.BitDepth)
+			mse[p] = se / c
+			all += se
+			cnt += c
+		}
+		mse[3] = all / cnt
+		var db [4]float64
+		for i := range db {
+			db[i] = toDB(mse[i], s.maxVal)
+			s.sum[i] += db[i]
+		}
+		if !s.quiet {
+			if s.nplanes == 1 {
+				fmt.Printf("frame %4d PSNR Y %.3f\n", s.n, db[0])
+			} else {
+				fmt.Printf("frame %4d PSNR all %.3f Y %.3f U %.3f V %.3f\n", s.n, db[3], db[0], db[1], db[2])
+			}
+		}
+		s.n++
+		f.Release()
+	}
+}
+
+func (s *psnrState) report() {
+	if s.n == 0 {
+		return
+	}
+	k := float64(s.n)
+	if s.nplanes == 1 {
+		fmt.Printf("average PSNR Y %.3f\n", s.sum[0]/k)
+		return
+	}
+	fmt.Printf("average PSNR all %.3f Y %.3f U %.3f V %.3f\n", s.sum[3]/k, s.sum[0]/k, s.sum[1]/k, s.sum[2]/k)
+}
+
+func planeSSE(a, b *gav1n.Plane, bd int) (float64, float64) {
+	var sse float64
+	for y := 0; y < a.Height; y++ {
+		for x := 0; x < a.Width; x++ {
+			var d float64
+			if bd == 8 {
+				d = float64(int(a.Pix8[y*a.Stride+x]) - int(b.Pix8[y*b.Stride+x]))
+			} else {
+				d = float64(int(a.Pix16[y*a.Stride+x]) - int(b.Pix16[y*b.Stride+x]))
+			}
+			sse += d * d
+		}
+	}
+	return sse, float64(a.Width * a.Height)
+}
+
+func toDB(mse, maxVal float64) float64 {
+	if mse == 0 {
+		return 100
+	}
+	return 10 * math.Log10(maxVal*maxVal/mse)
+}

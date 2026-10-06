@@ -1,0 +1,443 @@
+package encoder
+
+import (
+	"github.com/taigrr/gav1n/internal/bitio"
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+// OBU types.
+const (
+	obuSequenceHeader    = 1
+	obuTemporalDelimiter = 2
+	obuFrame             = 6
+)
+
+const allFrames = (1 << spec.NUM_REF_FRAMES) - 1
+
+// seqParams is the subset of sequence_header_obu the encoder emits.
+type seqParams struct {
+	profile        int
+	levelIdx       int
+	width, height  int
+	widthBits      int
+	heightBits     int
+	use128         bool
+	filterIntra    bool
+	intraEdge      bool
+	interIntra     bool
+	masked         bool
+	warped         bool
+	dualFilter     bool
+	orderHint      bool
+	jntComp        bool
+	refFrameMvs    bool
+	orderHintBits  int
+	superres       bool
+	cdef           bool
+	restoration    bool
+	bitDepth       int
+	mono           bool
+	subX, subY     int
+	colorRange     int
+	separateUVDQ   bool
+	numPlanes      int
+	colorDescribed bool
+	primaries      int
+	transfer       int
+	matrix         int
+	samplePos      int
+}
+
+func bitsFor(v int) int {
+	n := 1
+	for (1 << uint(n)) < v {
+		n++
+	}
+	return n
+}
+
+func writeOBU(dst []byte, obuType int, payload []byte) []byte {
+	dst = append(dst, byte(obuType<<3|0x02))
+	dst = bitio.AppendLEB128(dst, uint64(len(payload)), 1)
+	return append(dst, payload...)
+}
+
+func (s *seqParams) write() []byte {
+	w := bitio.NewWriter()
+	w.F(s.profile, 3)
+	w.Bit(0) // still_picture
+	w.Bit(0) // reduced_still_picture_header
+	w.Bit(0) // timing_info_present_flag
+	w.Bit(0) // initial_display_delay_present_flag
+	w.F(0, 5) // operating_points_cnt_minus_1
+	w.F(0, 12)
+	w.F(s.levelIdx, 5)
+	if s.levelIdx > 7 {
+		w.Bit(0)
+	}
+	w.F(s.widthBits-1, 4)
+	w.F(s.heightBits-1, 4)
+	w.F(s.width-1, s.widthBits)
+	w.F(s.height-1, s.heightBits)
+	w.Bit(0) // frame_id_numbers_present_flag
+	w.Bool(s.use128)
+	w.Bool(s.filterIntra)
+	w.Bool(s.intraEdge)
+	w.Bool(s.interIntra)
+	w.Bool(s.masked)
+	w.Bool(s.warped)
+	w.Bool(s.dualFilter)
+	w.Bool(s.orderHint)
+	if s.orderHint {
+		w.Bool(s.jntComp)
+		w.Bool(s.refFrameMvs)
+	}
+	w.Bit(0) // seq_choose_screen_content_tools
+	w.Bit(0) // seq_force_screen_content_tools
+	if s.orderHint {
+		w.F(s.orderHintBits-1, 3)
+	}
+	w.Bool(s.superres)
+	w.Bool(s.cdef)
+	w.Bool(s.restoration)
+	// color_config
+	w.Bool(s.bitDepth > 8)
+	if s.profile == 2 && s.bitDepth > 8 {
+		w.Bool(s.bitDepth == 12)
+	}
+	if s.profile != 1 {
+		w.Bool(s.mono)
+	}
+	w.Bool(s.colorDescribed)
+	if s.colorDescribed {
+		w.F(s.primaries, 8)
+		w.F(s.transfer, 8)
+		w.F(s.matrix, 8)
+	}
+	if s.mono {
+		w.F(s.colorRange, 1)
+	} else {
+		srgb := s.colorDescribed && s.primaries == 1 && s.transfer == 13 && s.matrix == 0
+		if !srgb {
+			w.F(s.colorRange, 1)
+			if s.profile == 2 && s.bitDepth == 12 {
+				w.F(s.subX, 1)
+				if s.subX != 0 {
+					w.F(s.subY, 1)
+				}
+			}
+			if s.subX != 0 && s.subY != 0 {
+				w.F(s.samplePos, 2)
+			}
+		}
+		w.Bool(s.separateUVDQ)
+	}
+	w.Bit(0) // film_grain_params_present
+	w.TrailingBits()
+	return w.Bytes()
+}
+
+// frameParams carries everything the frame header writer needs.
+type frameParams struct {
+	frameType      int
+	showFrame      bool
+	showable       bool
+	errorRes       bool
+	disableCDFUpd  bool
+	orderHint      int
+	primaryRef     int
+	refreshFlags   int
+	refFrameIdx    [spec.REFS_PER_FRAME]int
+	refOrderHint   [spec.NUM_REF_FRAMES]int
+	highPrecMv     bool
+	interpFilter   int // spec.SWITCHABLE or a fixed filter
+	motionSwitch   bool
+	useRefMvs      bool
+	disableEndUpd  bool
+	tileColsLog2   int
+	tileRowsLog2   int
+	tileSizeBytes  int
+	ctxUpdateTile  int
+	baseQIdx       int
+	dqYDc          int
+	dqUDc, dqUAc   int
+	dqVDc, dqVAc   int
+	lfLevel        [4]int
+	lfSharpness    int
+	lfDeltaEnabled bool
+	lfDeltaUpdate  bool
+	lfRefDeltas    [spec.TOTAL_REFS_PER_FRAME]int
+	lfModeDeltas   [2]int
+	cdefDamping    int
+	cdefBits       int
+	cdefY          [8][2]int
+	cdefUV         [8][2]int
+	txModeSelect   bool
+	referenceSel   bool
+	skipModePres   bool
+	skipModeOK     bool
+	allowWarped    bool
+	reducedTxSet   bool
+	lrType         [3]int // frame restoration type, coded form (lr_type)
+	lrUnitShift    int
+	lrUVShift      int
+
+	// derived
+	miCols, miRows int
+	frameIsIntra   bool
+	codedLossless  bool
+	tileCols       int
+	tileRows       int
+	miColStarts    []int
+	miRowStarts    []int
+}
+
+func writeDeltaQ(w *bitio.Writer, v int) {
+	if v == 0 {
+		w.Bit(0)
+		return
+	}
+	w.Bit(1)
+	w.SU(v, 7)
+}
+
+// tileLayout computes tile starts from the log2 counts (uniform spacing).
+func (f *frameParams) tileLayout(s *seqParams) (minCols, maxCols, minRows, maxRows int) {
+	sbShift := 4
+	if s.use128 {
+		sbShift = 5
+	}
+	sbCols := (f.miCols + (1 << uint(sbShift)) - 1) >> uint(sbShift)
+	sbRows := (f.miRows + (1 << uint(sbShift)) - 1) >> uint(sbShift)
+	sbSize := sbShift + 2
+	maxTileWidthSb := spec.MAX_TILE_WIDTH >> uint(sbSize)
+	maxTileAreaSb := spec.MAX_TILE_AREA >> uint(2*sbSize)
+	minCols = tileLog2(maxTileWidthSb, sbCols)
+	maxCols = tileLog2(1, min(sbCols, spec.MAX_TILE_COLS))
+	maxRows = tileLog2(1, min(sbRows, spec.MAX_TILE_ROWS))
+	minLog2Tiles := max(minCols, tileLog2(maxTileAreaSb, sbRows*sbCols))
+	f.tileColsLog2 = min(max(f.tileColsLog2, minCols), maxCols)
+	minRows = max(minLog2Tiles-f.tileColsLog2, 0)
+	f.tileRowsLog2 = min(max(f.tileRowsLog2, minRows), maxRows)
+	tw := (sbCols + (1 << uint(f.tileColsLog2)) - 1) >> uint(f.tileColsLog2)
+	f.miColStarts = f.miColStarts[:0]
+	for start := 0; start < sbCols; start += tw {
+		f.miColStarts = append(f.miColStarts, start<<uint(sbShift))
+	}
+	f.tileCols = len(f.miColStarts)
+	f.miColStarts = append(f.miColStarts, f.miCols)
+	th := (sbRows + (1 << uint(f.tileRowsLog2)) - 1) >> uint(f.tileRowsLog2)
+	f.miRowStarts = f.miRowStarts[:0]
+	for start := 0; start < sbRows; start += th {
+		f.miRowStarts = append(f.miRowStarts, start<<uint(sbShift))
+	}
+	f.tileRows = len(f.miRowStarts)
+	f.miRowStarts = append(f.miRowStarts, f.miRows)
+	return
+}
+
+func tileLog2(blk, target int) int {
+	k := 0
+	for (blk << uint(k)) < target {
+		k++
+	}
+	return k
+}
+
+// writeHeader writes uncompressed_header() (not byte aligned).
+func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
+	w.Bit(0) // show_existing_frame
+	w.F(f.frameType, 2)
+	w.Bool(f.showFrame)
+	if !f.showFrame {
+		w.Bool(f.showable)
+	}
+	if !(f.frameType == spec.SWITCH_FRAME || (f.frameType == spec.KEY_FRAME && f.showFrame)) {
+		w.Bool(f.errorRes)
+	}
+	w.Bool(f.disableCDFUpd)
+	if f.frameType != spec.SWITCH_FRAME {
+		w.Bit(0) // frame_size_override_flag
+	}
+	if s.orderHint {
+		w.F(f.orderHint, s.orderHintBits)
+	}
+	if !(f.frameIsIntra || f.errorRes) {
+		w.F(f.primaryRef, 3)
+	}
+	if !(f.frameType == spec.SWITCH_FRAME || (f.frameType == spec.KEY_FRAME && f.showFrame)) {
+		w.F(f.refreshFlags, 8)
+	}
+	if !f.frameIsIntra || f.refreshFlags != allFrames {
+		if f.errorRes && s.orderHint {
+			for i := 0; i < spec.NUM_REF_FRAMES; i++ {
+				w.F(f.refOrderHint[i], s.orderHintBits)
+			}
+		}
+	}
+	if f.frameIsIntra {
+		f.writeFrameSize(w, s)
+	} else {
+		if s.orderHint {
+			w.Bit(0) // frame_refs_short_signaling
+		}
+		for i := 0; i < spec.REFS_PER_FRAME; i++ {
+			w.F(f.refFrameIdx[i], 3)
+		}
+		f.writeFrameSize(w, s)
+		w.Bool(f.highPrecMv)
+		if f.interpFilter == spec.SWITCHABLE {
+			w.Bit(1)
+		} else {
+			w.Bit(0)
+			w.F(f.interpFilter, 2)
+		}
+		w.Bool(f.motionSwitch)
+		if !f.errorRes && s.refFrameMvs {
+			w.Bool(f.useRefMvs)
+		}
+	}
+	if !f.disableCDFUpd {
+		w.Bool(f.disableEndUpd)
+	}
+	// tile_info
+	minCols, maxCols, minRows, maxRows := f.tileLayout(s)
+	w.Bit(1) // uniform_tile_spacing_flag
+	for i := minCols; i < maxCols; i++ {
+		if i < f.tileColsLog2 {
+			w.Bit(1)
+		} else {
+			w.Bit(0)
+			break
+		}
+	}
+	for i := minRows; i < maxRows; i++ {
+		if i < f.tileRowsLog2 {
+			w.Bit(1)
+		} else {
+			w.Bit(0)
+			break
+		}
+	}
+	if f.tileColsLog2 > 0 || f.tileRowsLog2 > 0 {
+		w.F(f.ctxUpdateTile, f.tileRowsLog2+f.tileColsLog2)
+		w.F(f.tileSizeBytes-1, 2)
+	}
+	// quantization_params
+	w.F(f.baseQIdx, 8)
+	writeDeltaQ(w, f.dqYDc)
+	if s.numPlanes > 1 {
+		diff := f.dqUDc != f.dqVDc || f.dqUAc != f.dqVAc
+		if s.separateUVDQ {
+			w.Bool(diff)
+		}
+		writeDeltaQ(w, f.dqUDc)
+		writeDeltaQ(w, f.dqUAc)
+		if s.separateUVDQ && diff {
+			writeDeltaQ(w, f.dqVDc)
+			writeDeltaQ(w, f.dqVAc)
+		}
+	}
+	w.Bit(0) // using_qmatrix
+	w.Bit(0) // segmentation_enabled
+	if f.baseQIdx > 0 {
+		w.Bit(0) // delta_q_present
+	}
+	if !f.codedLossless {
+		w.F(f.lfLevel[0], 6)
+		w.F(f.lfLevel[1], 6)
+		if s.numPlanes > 1 && (f.lfLevel[0] != 0 || f.lfLevel[1] != 0) {
+			w.F(f.lfLevel[2], 6)
+			w.F(f.lfLevel[3], 6)
+		}
+		w.F(f.lfSharpness, 3)
+		w.Bool(f.lfDeltaEnabled)
+		if f.lfDeltaEnabled {
+			w.Bool(f.lfDeltaUpdate)
+			if f.lfDeltaUpdate {
+				for i := 0; i < spec.TOTAL_REFS_PER_FRAME; i++ {
+					w.Bit(1)
+					w.SU(f.lfRefDeltas[i], 7)
+				}
+				for i := 0; i < 2; i++ {
+					w.Bit(1)
+					w.SU(f.lfModeDeltas[i], 7)
+				}
+			}
+		}
+		if s.cdef {
+			w.F(f.cdefDamping-3, 2)
+			w.F(f.cdefBits, 2)
+			for i := 0; i < 1<<uint(f.cdefBits); i++ {
+				w.F(f.cdefY[i][0], 4)
+				sec := f.cdefY[i][1]
+				if sec == 4 {
+					sec = 3
+				}
+				w.F(sec, 2)
+				if s.numPlanes > 1 {
+					w.F(f.cdefUV[i][0], 4)
+					sec = f.cdefUV[i][1]
+					if sec == 4 {
+						sec = 3
+					}
+					w.F(sec, 2)
+				}
+			}
+		}
+		if s.restoration {
+			uses, chroma := false, false
+			for i := 0; i < s.numPlanes; i++ {
+				w.F(f.lrType[i], 2)
+				if f.lrType[i] != 0 {
+					uses = true
+					if i > 0 {
+						chroma = true
+					}
+				}
+			}
+			if uses {
+				if s.use128 {
+					w.F(f.lrUnitShift-1, 1)
+				} else {
+					w.Bool(f.lrUnitShift > 0)
+					if f.lrUnitShift > 0 {
+						w.Bool(f.lrUnitShift > 1)
+					}
+				}
+				if s.subX != 0 && s.subY != 0 && chroma {
+					w.F(f.lrUVShift, 1)
+				}
+			}
+		}
+		w.Bool(f.txModeSelect)
+	}
+	if !f.frameIsIntra {
+		w.Bool(f.referenceSel)
+	}
+	if f.skipModeAllowed(s) {
+		w.Bool(f.skipModePres)
+	}
+	if !(f.frameIsIntra || f.errorRes || !s.warped) {
+		w.Bool(f.allowWarped)
+	}
+	w.Bool(f.reducedTxSet)
+	if !f.frameIsIntra {
+		for ref := spec.LAST_FRAME; ref <= spec.ALTREF_FRAME; ref++ {
+			w.Bit(0) // is_global
+		}
+	}
+}
+
+// skipModeAllowed is set by the caller through skipModeFrames; kept simple:
+// the encoder only signals skip mode when it has computed it is allowed.
+func (f *frameParams) skipModeAllowed(s *seqParams) bool {
+	return !f.frameIsIntra && f.referenceSel && s.orderHint && f.skipModeOK
+}
+
+func (f *frameParams) writeFrameSize(w *bitio.Writer, s *seqParams) {
+	if s.superres {
+		w.Bit(0) // use_superres
+	}
+	w.Bit(0) // render_and_frame_size_different
+}

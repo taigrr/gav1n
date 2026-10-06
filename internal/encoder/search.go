@@ -1,0 +1,576 @@
+package encoder
+
+import (
+	"math"
+	"os"
+	"strconv"
+
+	"github.com/taigrr/gav1n/internal/dsp/fdct"
+	"github.com/taigrr/gav1n/internal/dsp/ipred"
+	"github.com/taigrr/gav1n/internal/dsp/itx"
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+// speedCfg selects the search effort.
+type speedCfg struct {
+	minBsize      int  // smallest square block size searched
+	maxBsize      int  // largest block size coded with PARTITION_NONE
+	rect          bool // HORZ/VERT partitions
+	txTypes       int  // 0: DCT only, 1: reduced set, 2: all
+	txDepth       int  // max tx split depth searched
+	angles        bool // angle delta search
+	cfl           bool
+	filterIntra   bool
+	lumaModes     []int
+	uvModes       []int
+	modePrune     int // keep this many luma modes after a SATD pre-pass (0 = all)
+	rdoq          bool
+	noLoopFilter  bool
+	cdefSpeed     int
+	meRange       int
+	subpelSteps   int
+	interTxSplit  int
+	skipIntraIfSkip bool
+	skipDupNew    bool
+}
+
+var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
+	spec.D157_PRED, spec.D203_PRED, spec.D67_PRED, spec.SMOOTH_PRED, spec.SMOOTH_V_PRED, spec.SMOOTH_H_PRED, spec.PAETH_PRED}
+
+func speedPreset(speed int) *speedCfg {
+	s := &speedCfg{
+		minBsize:    spec.BLOCK_4X4,
+		maxBsize:    spec.BLOCK_64X64,
+		rect:        true,
+		txTypes:     2,
+		txDepth:     2,
+		angles:      true,
+		cfl:         true,
+		filterIntra: true,
+		lumaModes:   allYModes,
+		uvModes:     append(append([]int(nil), allYModes...), spec.UV_CFL_PRED),
+		rdoq:        true,
+		cdefSpeed:   speed,
+		meRange:     16,
+		subpelSteps: 3,
+		interTxSplit: 1,
+	}
+	if speed >= 6 {
+		s.meRange = 8
+		s.interTxSplit = 0
+		s.skipIntraIfSkip = true
+		s.skipDupNew = true
+	}
+	if speed >= 8 {
+		s.subpelSteps = 2
+	}
+	switch {
+	case speed <= 1:
+	case speed <= 3:
+		s.txDepth = 1
+		s.modePrune = 6
+	case speed <= 5:
+		s.txDepth = 1
+		s.modePrune = 4
+		s.txTypes = 1
+		s.angles = false
+	case speed <= 7:
+		s.txDepth = 0
+		s.modePrune = 3
+		s.txTypes = 1
+		s.angles = false
+		s.filterIntra = false
+		s.minBsize = spec.BLOCK_8X8
+	default:
+		s.txDepth = 0
+		s.modePrune = 2
+		s.txTypes = 0
+		s.angles = false
+		s.filterIntra = false
+		s.rect = false
+		s.minBsize = spec.BLOCK_8X8
+		s.uvModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.UV_CFL_PRED}
+	}
+	return s
+}
+
+// lambdaFor returns the fixed point (x16) Lagrangian multiplier for SSE in
+// native pixel units per bit.
+var lambdaScale = func() float64 {
+	if v, err := strconv.ParseFloat(os.Getenv("GAV1N_LAMBDA"), 64); err == nil {
+		return v
+	}
+	return 0.08
+}()
+
+func lambdaFor(qIdx, bitDepth int) int64 {
+	q := float64(spec.Ac_Qlookup[(bitDepth-8)>>1][qIdx])
+	step := q / 8
+	l := lambdaScale * step * step * 16
+	return max(int64(math.Round(l)), 1)
+}
+
+func (fe *frameEnc[P]) rd(rate int, dist int64) int64 {
+	return dist<<(costShift+4) + fe.lambda*int64(rate)
+}
+
+func (fe *frameEnc[P]) countSink() sink { return sink{counting: true} }
+
+// codeIntraTx predicts, transforms, quantizes and reconstructs one intra
+// transform block, choosing the best transform type. It appends the txb and
+// returns its distortion and rate.
+func (fe *frameEnc[P]) codeIntraTx(g *blockGeom, b *blockCtx, plane, startX, startY, txSz, x, y int, m *intraMode, cflAlpha int) (int64, int) {
+	return fe.codeTx(g, b, plane, startX, startY, txSz, x, y, m, cflAlpha, -1)
+}
+
+// codeTx codes one transform block. For intra blocks (m != nil) the
+// prediction is formed here; for inter blocks it is read from the
+// reconstruction. chromaType is the derived chroma transform type for inter
+// blocks (-1 otherwise).
+func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, txSz, x, y int, m *intraMode, cflAlpha, chromaType int) (int64, int) {
+	w := int(spec.Tx_Width[txSz])
+	h := int(spec.Tx_Height[txSz])
+	pred := fe.predBuf[:w*h]
+	if m == nil {
+		rp := &fe.rec[plane]
+		copyBlock(pred, w, rp.pix[startY*rp.stride+startX:], rp.stride, w, h)
+	} else if m.mode == spec.UV_CFL_PRED {
+		dc := intraMode{mode: spec.DC_PRED}
+		fe.predictTx(g, plane, startX, startY, txSz, x, y, &dc, pred, w)
+		ac := fe.cflACFor(g, startX, startY, w, h)
+		ipred.CflPredict(pred, w, w, h, ac, cflAlpha, fe.bitDepth)
+	} else {
+		fe.predictTx(g, plane, startX, startY, txSz, x, y, m, pred, w)
+	}
+	src := &fe.src[plane]
+	resid := fe.resid[:w*h]
+	for i := 0; i < h; i++ {
+		srow := src.pix[(startY+i)*src.stride+startX:]
+		prow := pred[i*w:]
+		rrow := resid[i*w:]
+		for j := 0; j < w; j++ {
+			rrow[j] = int16(int(srow[j]) - int(prow[j]))
+		}
+	}
+	subX, subY := fe.planeSub(plane)
+	maxX4 := fe.miCols >> uint(subX)
+	maxY4 := fe.miRows >> uint(subY)
+	x4, y4 := startX>>2, startY>>2
+	w4, h4 := w>>2, h>>2
+	var saveA, saveAD, saveL, saveLD [16]uint8
+	copy(saveA[:w4], fe.cc.aboveLevel[plane][x4:])
+	copy(saveAD[:w4], fe.cc.aboveDc[plane][x4:])
+	copy(saveL[:h4], fe.cc.leftLevel[plane][y4:])
+	copy(saveLD[:h4], fe.cc.leftDc[plane][y4:])
+	restoreCtx := func() {
+		copy(fe.cc.aboveLevel[plane][x4:x4+w4], saveA[:w4])
+		copy(fe.cc.aboveDc[plane][x4:x4+w4], saveAD[:w4])
+		copy(fe.cc.leftLevel[plane][y4:y4+h4], saveL[:h4])
+		copy(fe.cc.leftDc[plane][y4:y4+h4], saveLD[:h4])
+	}
+	tw, th := min(w, 32), min(h, 32)
+	n := tw * th
+
+	// candidate: no residual
+	s := fe.countSink()
+	writeCoeffs(&s, &fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, spec.DCT_DCT, 0, nil, &fe.quantScr)
+	restoreCtx()
+	bestDist := fe.sseClip(plane, startX, startY, w, h, pred, w)
+	bestRate := s.cost
+	bestJ := fe.rd(bestRate, bestDist)
+	bestEob := 0
+	bestType := spec.DCT_DCT
+	copy(fe.bestBuf[:w*h], pred)
+
+	var types [16]int
+	nt := 0
+	if plane == 0 {
+		if !fe.lossless && txTypeCoded(b, txSz) && fe.sp.txTypes > 0 {
+			set := getTxSet(txSz, b.isInter, b.reducedTxSet)
+			for t := 0; t < spec.TX_TYPES; t++ {
+				if !txTypeInSet(set, t, b.isInter) {
+					continue
+				}
+				if fe.sp.txTypes == 1 && !(t == spec.DCT_DCT || t == spec.ADST_DCT || t == spec.DCT_ADST || t == spec.ADST_ADST || (b.isInter && t == spec.IDTX)) {
+					continue
+				}
+				types[nt] = t
+				nt++
+			}
+		} else {
+			types[0] = spec.DCT_DCT
+			nt = 1
+		}
+	} else if m == nil {
+		types[0] = chromaType
+		nt = 1
+	} else {
+		types[0] = fe.chromaTxType(b, txSz, m.mode)
+		nt = 1
+	}
+	dcQ, acQ := fe.dcQ[plane], fe.acQ[plane]
+	for _, txType := range types[:nt] {
+		coefs := fe.coefBuf[:n]
+		if fe.lossless {
+			fdct.ForwardWHT(coefs, resid, w)
+		} else {
+			fdct.Forward(coefs, resid, w, txSz, txType, fe.bitDepth)
+		}
+		scan := scanFor(txSz, txType)
+		rndDC, rndAC := 64, 48
+		if fe.sp.rdoq {
+			rndDC, rndAC = 64, 64
+		}
+		eob := quantize(fe.levelBuf[:], coefs, n, scan, txSz, dcQ, acQ, rndDC, rndAC)
+		if eob == 0 {
+			continue
+		}
+		if fe.sp.rdoq && !fe.lossless {
+			eob = fe.optimizeTxb(fe.levelBuf[:n], coefs, scan, eob, txSz, txType, plane, dcQ, acQ)
+			if eob == 0 {
+				continue
+			}
+		}
+		s := fe.countSink()
+		writeCoeffs(&s, &fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, txType, eob, fe.levelBuf[:n], &fe.quantScr)
+		restoreCtx()
+		tmp := fe.tmpBuf[:w*h]
+		copy(tmp, pred)
+		dequantize(fe.dqBuf[:], fe.levelBuf[:], n, scan, eob, txSz, dcQ, acQ, fe.bitDepth)
+		itx.InvTxfmAdd(tmp, w, fe.dqBuf[:n], txSz, txType, eob, fe.lossless, fe.bitDepth)
+		dist := fe.sseClip(plane, startX, startY, w, h, tmp, w)
+		j := fe.rd(s.cost, dist)
+		if j < bestJ {
+			bestJ, bestDist, bestRate, bestEob, bestType = j, dist, s.cost, eob, txType
+			copy(fe.bestLevels[:n], fe.levelBuf[:n])
+			copy(fe.bestBuf[:w*h], tmp)
+		}
+	}
+	rp := &fe.rec[plane]
+	copyBlock(rp.pix[startY*rp.stride+startX:], rp.stride, fe.bestBuf[:w*h], w, w, h)
+	if bestEob == 0 && plane == 0 {
+		bestType = spec.DCT_DCT
+	}
+	var lv []int32
+	if bestEob > 0 {
+		lv = fe.bestLevels[:n]
+	}
+	s = fe.countSink()
+	writeCoeffs(&s, &fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, bestType, bestEob, lv, &fe.quantScr)
+	tb := txbInfo{plane: plane, x4: x4, y4: y4, txSz: txSz, txType: bestType, eob: bestEob, coefOff: len(fe.coefs)}
+	if bestEob > 0 {
+		fe.coefs = append(fe.coefs, lv...)
+		tb.coefLen = n
+	}
+	fe.txbs = append(fe.txbs, tb)
+	if plane == 0 {
+		fe.setTxTypes(x4, y4, txSz, bestType)
+	}
+	row := (startY << uint(subY)) >> spec.MI_SIZE_LOG2
+	col := (startX << uint(subX)) >> spec.MI_SIZE_LOG2
+	fe.markDecoded(plane, (row&fe.sbMask)>>uint(subY), (col&fe.sbMask)>>uint(subX), w4, h4)
+	return bestDist, bestRate
+}
+
+func (fe *frameEnc[P]) chromaTxType(b *blockCtx, txSz, uvMode int) int {
+	if fe.lossless || spec.Tx_Size_Sqr_Up[txSz] > spec.TX_32X32 {
+		return spec.DCT_DCT
+	}
+	set := getTxSet(txSz, b.isInter, b.reducedTxSet)
+	t := int(spec.Mode_To_Txfm[uvMode])
+	if !txTypeInSet(set, t, b.isInter) {
+		return spec.DCT_DCT
+	}
+	return t
+}
+
+// codeLuma codes all luma transform blocks of an intra block.
+func (fe *frameEnc[P]) codeLuma(g *blockGeom, b *blockCtx, m *intraMode, txSz int) (int64, int) {
+	stepX := int(spec.Tx_Width[txSz]) >> 2
+	stepY := int(spec.Tx_Height[txSz]) >> 2
+	maxX := fe.miCols * spec.MI_SIZE
+	maxY := fe.miRows * spec.MI_SIZE
+	baseX := g.miCol * spec.MI_SIZE
+	baseY := g.miRow * spec.MI_SIZE
+	var dist int64
+	rate := 0
+	for y := 0; y < g.bh4; y += stepY {
+		for x := 0; x < g.bw4; x += stepX {
+			startX := baseX + 4*x
+			startY := baseY + 4*y
+			if startX >= maxX || startY >= maxY {
+				continue
+			}
+			d, r := fe.codeIntraTx(g, b, 0, startX, startY, txSz, x, y, m, 0)
+			dist += d
+			rate += r
+			g.maxLumaW = startX + stepX*4
+			g.maxLumaH = startY + stepY*4
+		}
+	}
+	return dist, rate
+}
+
+// codeChroma codes the chroma transform blocks of an intra block.
+func (fe *frameEnc[P]) codeChroma(g *blockGeom, b *blockCtx, m *intraMode, alphaU, alphaV int) (int64, int) {
+	txSz := spec.TX_4X4
+	if !fe.lossless {
+		txSz = fe.getTxSizeUV(g.miSize)
+	}
+	stepX := int(spec.Tx_Width[txSz]) >> 2
+	stepY := int(spec.Tx_Height[txSz]) >> 2
+	planeSz := int(spec.Subsampled_Size[g.miSize][fe.subX][fe.subY])
+	num4x4W := int(spec.Num_4x4_Blocks_Wide[planeSz])
+	num4x4H := int(spec.Num_4x4_Blocks_High[planeSz])
+	maxX := (fe.miCols * spec.MI_SIZE) >> uint(fe.subX)
+	maxY := (fe.miRows * spec.MI_SIZE) >> uint(fe.subY)
+	baseX := (g.miCol >> uint(fe.subX)) * spec.MI_SIZE
+	baseY := (g.miRow >> uint(fe.subY)) * spec.MI_SIZE
+	var dist int64
+	rate := 0
+	for plane := 1; plane < 3; plane++ {
+		alpha := alphaU
+		if plane == 2 {
+			alpha = alphaV
+		}
+		for y := 0; y < num4x4H; y += stepY {
+			for x := 0; x < num4x4W; x += stepX {
+				startX := baseX + 4*x
+				startY := baseY + 4*y
+				if startX >= maxX || startY >= maxY {
+					continue
+				}
+				d, r := fe.codeIntraTx(g, b, plane, startX, startY, txSz, x, y, m, alpha)
+				dist += d
+				rate += r
+			}
+		}
+	}
+	return dist, rate
+}
+
+// lumaCand is one luma mode candidate.
+type lumaCand struct {
+	m     intraMode
+	score int64
+}
+
+// searchIntraBlock chooses the modes of one intra block and leaves the
+// block coded (recon, contexts, block list). It returns the RD cost.
+func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
+	var g blockGeom
+	fe.setupGeom(&g, r, c, bsize)
+	s0 := &fe.snaps[depth][2]
+	sb := &fe.snaps[depth][3]
+	s0.save(fe, r, c, bsize, 7, false, nil)
+	txbStart := s0.nTxbs
+	blk := blockInfo{miRow: r, miCol: c, miSize: bsize}
+
+	// Provisional mode info so that neighbour lookups inside are valid.
+	blk.yMode = spec.DC_PRED
+	fe.grid.storeMI(&blk, false, g.hasChroma)
+
+	var cnt sink
+	yCdf := fe.cdf.YMode[spec.Size_Group[bsize]][:]
+	if fe.fp.frameIsIntra {
+		actx, lctx := fe.grid.yModeCtx(r, c)
+		yCdf = fe.cdf.IntraFrameYMode[actx][lctx][:]
+	}
+
+	maxRect := int(spec.Max_Tx_Size_Rect[bsize])
+	maxDepth := 0
+	if fe.cfg.txModeSelect && bsize > spec.BLOCK_4X4 && !fe.lossless {
+		maxDepth = min(int(spec.Max_Tx_Depth[bsize]), fe.sp.txDepth, spec.MAX_TX_DEPTH)
+	}
+	txCtx := fe.grid.txSizeCtx(r, c, bsize)
+
+	cands := fe.lumaCandidates(&g, bsize, depth)
+	bestJ := int64(math.MaxInt64)
+	var best intraMode
+	bestDepth := 0
+	bestTx := maxRect
+	var bestDist int64
+	bestRate := 0
+	var bestG blockGeom
+	for _, cd := range cands {
+		m := cd.m
+		for d := 0; d <= maxDepth; d++ {
+			txSz := maxRect
+			if fe.lossless {
+				txSz = spec.TX_4X4
+			}
+			for i := 0; i < d; i++ {
+				txSz = int(spec.Split_Tx_Size[txSz])
+			}
+			s0.restore(fe)
+			cnt = fe.countSink()
+			cnt.symbol(m.mode, yCdf)
+			if bsize >= spec.BLOCK_8X8 && isDirectional(m.mode) {
+				cnt.symbol(m.angleDelta+spec.MAX_ANGLE_DELTA, fe.cdf.AngleDelta[m.mode-spec.V_PRED][:])
+			}
+			if fe.seq.filterIntra && m.mode == spec.DC_PRED && max(blockWidth(bsize), blockHeight(bsize)) <= 32 {
+				cnt.symbol(b2i(m.useFilterIntra), fe.cdf.FilterIntra[bsize][:])
+				if m.useFilterIntra {
+					cnt.symbol(m.filterIntraMode, fe.cdf.FilterIntraMode[:])
+				}
+			}
+			if fe.cfg.txModeSelect && bsize > spec.BLOCK_4X4 && !fe.lossless {
+				writeTxDepth(&cnt, &fe.cdf, bsize, txCtx, d)
+			}
+			bc := fe.blockCtxFor(&g, false, m.mode, &m)
+			gg := g
+			dist, rate := fe.codeLuma(&gg, &bc, &m, txSz)
+			rate += cnt.cost
+			j := fe.rd(rate, dist)
+			if j < bestJ {
+				bestJ, best, bestDepth, bestTx, bestDist, bestRate, bestG = j, m, d, txSz, dist, rate, gg
+				sb.save(fe, r, c, bsize, 1, true, s0)
+			}
+		}
+	}
+	sb.restore(fe)
+	g = bestG
+	blk.yMode = best.mode
+	blk.angleY = best.angleDelta
+	blk.useFilterIntra = best.useFilterIntra
+	blk.filterIntraMode = best.filterIntraMode
+	blk.txSize = bestTx
+	blk.txDepth = bestDepth
+	fe.grid.storeMI(&blk, false, g.hasChroma)
+	totalDist, totalRate := bestDist, bestRate
+
+	if g.hasChroma {
+		s0.save(fe, r, c, bsize, 6, false, nil)
+		cflOK := cflAllowed(bsize, fe.lossless, fe.subX, fe.subY)
+		uvCdf := fe.cdf.UVModeCflNotAllowed[blk.yMode][:]
+		if cflOK {
+			uvCdf = fe.cdf.UVModeCflAllowed[blk.yMode][:]
+		}
+		bestJ = math.MaxInt64
+		var bestUV intraMode
+		bestAU, bestAV := 0, 0
+		var cDist int64
+		cRate := 0
+		bc := fe.blockCtxFor(&g, false, blk.yMode, &best)
+		for _, uv := range fe.sp.uvModes {
+			if uv == spec.UV_CFL_PRED && (!cflOK || !fe.sp.cfl) {
+				continue
+			}
+			deltas := []int{0}
+			if fe.sp.angles && bsize >= spec.BLOCK_8X8 && isDirectional(uv) {
+				deltas = []int{0, -1, 1, -2, 2, -3, 3}
+			}
+			au, av := 0, 0
+			if uv == spec.UV_CFL_PRED {
+				s0.restore(fe)
+				au, av = fe.searchCflAlphas(&g)
+				if au == 0 && av == 0 {
+					continue
+				}
+			}
+			for _, delta := range deltas {
+				m := intraMode{mode: uv, angleDelta: delta}
+				s0.restore(fe)
+				cnt = fe.countSink()
+				cnt.symbol(uv, uvCdf)
+				if uv == spec.UV_CFL_PRED {
+					writeCflAlphas(&cnt, &fe.cdf, au, av)
+				}
+				if bsize >= spec.BLOCK_8X8 && isDirectional(uv) {
+					cnt.symbol(delta+spec.MAX_ANGLE_DELTA, fe.cdf.AngleDelta[uv-spec.V_PRED][:])
+				}
+				blk.uvMode = uv
+				dist, rate := fe.codeChroma(&g, &bc, &m, au, av)
+				rate += cnt.cost
+				j := fe.rd(rate, dist)
+				if j < bestJ {
+					bestJ, bestUV, bestAU, bestAV, cDist, cRate = j, m, au, av, dist, rate
+					sb.save(fe, r, c, bsize, 6, true, s0)
+				}
+			}
+		}
+		sb.restore(fe)
+		blk.uvMode = bestUV.mode
+		blk.angleUV = bestUV.angleDelta
+		blk.cflU, blk.cflV = bestAU, bestAV
+		totalDist += cDist
+		totalRate += cRate
+	}
+
+	// skip flag
+	blk.txbStart = txbStart
+	blk.txbEnd = len(fe.txbs)
+	allZero := true
+	for i := blk.txbStart; i < blk.txbEnd; i++ {
+		if fe.txbs[i].eob != 0 {
+			allZero = false
+			break
+		}
+	}
+	cnt = fe.countSink()
+	skCtx := fe.grid.skipCtx(r, c)
+	if allZero {
+		blk.skip = true
+		// coefficient rates (all_zero flags) are not coded when skipping
+		totalRate = fe.modeOnlyRate(&blk, &g, totalRate)
+		cnt.symbol(1, fe.cdf.Skip[skCtx][:])
+	} else {
+		cnt.symbol(0, fe.cdf.Skip[skCtx][:])
+	}
+	totalRate += cnt.cost
+	fe.grid.storeMI(&blk, false, g.hasChroma)
+	fe.blocks = append(fe.blocks, blk)
+	return fe.rd(totalRate, totalDist)
+}
+
+// modeOnlyRate recomputes the rate of a skipped block (mode info only).
+func (fe *frameEnc[P]) modeOnlyRate(blk *blockInfo, g *blockGeom, _ int) int {
+	cnt := fe.countSink()
+	fe.writeModeTail(&cnt, blk, g)
+	return cnt.cost
+}
+
+// writeModeTail costs the intra mode syntax after skip (without cdef).
+func (fe *frameEnc[P]) writeModeTail(s *sink, blk *blockInfo, g *blockGeom) {
+	if fe.fp.frameIsIntra {
+		actx, lctx := fe.grid.yModeCtx(blk.miRow, blk.miCol)
+		s.symbol(blk.yMode, fe.cdf.IntraFrameYMode[actx][lctx][:])
+	} else {
+		s.symbol(blk.yMode, fe.cdf.YMode[spec.Size_Group[blk.miSize]][:])
+	}
+	writeIntraModesTail(s, &fe.cdf, &fe.cfg, blk, g.hasChroma)
+	writeTxSizeIntra(s, &fe.cdf, &fe.grid, &fe.cfg, blk)
+}
+
+// lumaCandidates returns the luma modes to evaluate with full RD.
+func (fe *frameEnc[P]) lumaCandidates(g *blockGeom, bsize, depth int) []lumaCand {
+	var out []lumaCand
+	for _, mode := range fe.sp.lumaModes {
+		out = append(out, lumaCand{m: intraMode{mode: mode}})
+		if fe.sp.angles && bsize >= spec.BLOCK_8X8 && isDirectional(mode) {
+			for _, d := range []int{-1, 1, -2, 2, -3, 3} {
+				out = append(out, lumaCand{m: intraMode{mode: mode, angleDelta: d}})
+			}
+		}
+	}
+	if fe.sp.filterIntra && fe.seq.filterIntra && max(blockWidth(bsize), blockHeight(bsize)) <= 32 {
+		for fm := 0; fm < 5; fm++ {
+			out = append(out, lumaCand{m: intraMode{mode: spec.DC_PRED, useFilterIntra: true, filterIntraMode: fm}})
+		}
+	}
+	if fe.sp.modePrune > 0 && len(out) > fe.sp.modePrune {
+		out = fe.pruneLuma(g, bsize, out, depth)
+	}
+	return out
+}
+
+func (fe *frameEnc[P]) setTxTypes(x4, y4, txSz, txType int) {
+	w4 := int(spec.Tx_Width[txSz]) >> 2
+	h4 := int(spec.Tx_Height[txSz]) >> 2
+	for j := 0; j < h4 && y4+j < fe.miRows; j++ {
+		row := fe.txTypes[(y4+j)*fe.miCols:]
+		for i := 0; i < w4 && x4+i < fe.miCols; i++ {
+			row[x4+i] = uint8(txType)
+		}
+	}
+}

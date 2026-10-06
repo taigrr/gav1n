@@ -1,0 +1,392 @@
+package encoder
+
+import (
+	"math"
+
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+// searchBlock chooses between inter and intra coding of a block in inter
+// frames (intra frames only use intra).
+func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
+	if fe.fp.frameIsIntra {
+		return fe.searchIntraBlock(r, c, bsize, depth)
+	}
+	sA := &fe.snaps[depth][4]
+	sB := &fe.snaps[depth][5]
+	sA.save(fe, r, c, bsize, 7, false, nil)
+	jInter := fe.searchInterBlock(r, c, bsize, depth)
+	if fe.sp.skipIntraIfSkip && len(fe.blocks) > 0 && fe.blocks[len(fe.blocks)-1].skip {
+		return jInter
+	}
+	sB.save(fe, r, c, bsize, 7, true, sA)
+	sA.restore(fe)
+	n := fe.grid.interNbr(r, c)
+	cnt := fe.countSink()
+	cnt.symbol(0, fe.cdf.IsInter[n.isInterCtx()][:])
+	jIntra := fe.searchIntraBlock(r, c, bsize, depth) + fe.lambda*int64(cnt.cost)
+	if jInter <= jIntra {
+		sB.restore(fe)
+		return jInter
+	}
+	return jIntra
+}
+
+type interCand struct {
+	mode     int
+	refMvIdx int
+	m        mv
+}
+
+// lumaInterTxPositions lists the luma transform blocks of an inter block
+// with a uniform split in decoding (transform_tree) order.
+func (fe *frameEnc[P]) lumaInterTx(g *blockGeom, leaf int, fn func(x, y int)) {
+	maxRect := int(spec.Max_Tx_Size_Rect[g.miSize])
+	uw := int(spec.Tx_Width[maxRect])
+	uh := int(spec.Tx_Height[maxRect])
+	lw := int(spec.Tx_Width[leaf])
+	lh := int(spec.Tx_Height[leaf])
+	maxX := fe.miCols * spec.MI_SIZE
+	maxY := fe.miRows * spec.MI_SIZE
+	var rec func(x, y, w, h int)
+	rec = func(x, y, w, h int) {
+		if x >= maxX || y >= maxY {
+			return
+		}
+		switch {
+		case w <= lw && h <= lh:
+			fn(x, y)
+		case w > h:
+			rec(x, y, w/2, h)
+			rec(x+w/2, y, w/2, h)
+		case w < h:
+			rec(x, y, w, h/2)
+			rec(x, y+h/2, w, h/2)
+		default:
+			rec(x, y, w/2, h/2)
+			rec(x+w/2, y, w/2, h/2)
+			rec(x, y+h/2, w/2, h/2)
+			rec(x+w/2, y+h/2, w/2, h/2)
+		}
+	}
+	bw, bh := blockWidth(g.miSize), blockHeight(g.miSize)
+	for y := 0; y < bh; y += uh {
+		for x := 0; x < bw; x += uw {
+			rec(g.miCol*4+x, g.miRow*4+y, uw, uh)
+		}
+	}
+}
+
+func (fe *frameEnc[P]) codeInterLuma(g *blockGeom, b *blockCtx, leaf int) (int64, int) {
+	var dist int64
+	rate := 0
+	fe.lumaInterTx(g, leaf, func(x, y int) {
+		d, r := fe.codeTx(g, b, 0, x, y, leaf, 0, 0, nil, 0, -1)
+		dist += d
+		rate += r
+	})
+	return dist, rate
+}
+
+func (fe *frameEnc[P]) codeInterChroma(g *blockGeom, b *blockCtx) (int64, int) {
+	txSz := spec.TX_4X4
+	if !fe.lossless {
+		txSz = fe.getTxSizeUV(g.miSize)
+	}
+	stepX := int(spec.Tx_Width[txSz]) >> 2
+	stepY := int(spec.Tx_Height[txSz]) >> 2
+	planeSz := int(spec.Subsampled_Size[g.miSize][fe.subX][fe.subY])
+	num4x4W := int(spec.Num_4x4_Blocks_Wide[planeSz])
+	num4x4H := int(spec.Num_4x4_Blocks_High[planeSz])
+	maxX := (fe.miCols * spec.MI_SIZE) >> uint(fe.subX)
+	maxY := (fe.miRows * spec.MI_SIZE) >> uint(fe.subY)
+	baseX := (g.miCol >> uint(fe.subX)) * spec.MI_SIZE
+	baseY := (g.miRow >> uint(fe.subY)) * spec.MI_SIZE
+	set := getTxSet(txSz, true, fe.fp.reducedTxSet)
+	var dist int64
+	rate := 0
+	for plane := 1; plane < 3; plane++ {
+		for y := 0; y < num4x4H; y += stepY {
+			for x := 0; x < num4x4W; x += stepX {
+				startX := baseX + 4*x
+				startY := baseY + 4*y
+				if startX >= maxX || startY >= maxY {
+					continue
+				}
+				txType := spec.DCT_DCT
+				if !fe.lossless && spec.Tx_Size_Sqr_Up[txSz] <= spec.TX_32X32 {
+					x4 := max(g.miCol, (startX>>2)<<uint(fe.subX))
+					y4 := max(g.miRow, (startY>>2)<<uint(fe.subY))
+					t := int(fe.txTypes[y4*fe.miCols+x4])
+					if txTypeInSet(set, t, true) {
+						txType = t
+					}
+				}
+				d, r := fe.codeTx(g, b, plane, startX, startY, txSz, x, y, nil, 0, txType)
+				dist += d
+				rate += r
+			}
+		}
+	}
+	return dist, rate
+}
+
+// predSSE returns the SSE of the current prediction (in rec) of a block.
+func (fe *frameEnc[P]) blockSSE(g *blockGeom, planes int) int64 {
+	var d int64
+	for p := 0; p < planes; p++ {
+		x, y, w, h := fe.planeRegion(p, g.miRow, g.miCol, g.miSize)
+		if p > 0 && !g.hasChroma {
+			continue
+		}
+		rp := &fe.rec[p]
+		d += fe.sseClip(p, x, y, w, h, rp.pix[y*rp.stride+x:], rp.stride)
+	}
+	return d
+}
+
+// interModeRate costs is_inter, references, the mode, drl and mv.
+func (fe *frameEnc[P]) interModeRate(blk *blockInfo, st *mvStack, n *interNbr) int {
+	s := fe.countSink()
+	s.symbol(1, fe.cdf.IsInter[n.isInterCtx()][:])
+	bw4 := int(spec.Num_4x4_Blocks_Wide[blk.miSize])
+	bh4 := int(spec.Num_4x4_Blocks_High[blk.miSize])
+	writeRefFrames(&s, &fe.cdf, n, fe.fp.referenceSel, bw4, bh4, blk.refFrame)
+	compound := blk.refFrame[1] > spec.INTRA_FRAME
+	writeInterMode(&s, &fe.cdf, st, blk.yMode, blk.refMvIdx, compound)
+	for i := 0; i < 1+b2i(compound); i++ {
+		if getMode(blk.yMode, i) == spec.NEWMV {
+			p := predMvFor(st, blk.yMode, blk.refMvIdx, i)
+			writeMv(&s, &fe.cdf, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
+		}
+	}
+	return s.cost
+}
+
+// storeInterMI writes the block's inter mode info into the grid.
+func (fe *frameEnc[P]) storeInterMI(blk *blockInfo, txSize int) {
+	bw4 := int(spec.Num_4x4_Blocks_Wide[blk.miSize])
+	bh4 := int(spec.Num_4x4_Blocks_High[blk.miSize])
+	rows := min(bh4, fe.miRows-blk.miRow)
+	cols := min(bw4, fe.miCols-blk.miCol)
+	for y := 0; y < rows; y++ {
+		row := fe.grid.mi[(blk.miRow+y)*fe.grid.stride+blk.miCol:]
+		for x := 0; x < cols; x++ {
+			mi := &row[x]
+			*mi = miInfo{
+				mv:       blk.mv,
+				refFrame: [2]int8{int8(blk.refFrame[0]), int8(blk.refFrame[1])},
+				miSize:   uint8(blk.miSize),
+				yMode:    uint8(blk.yMode),
+				uvMode:   mi.uvMode,
+				txSize:   uint8(txSize),
+				interp:   [2]uint8{uint8(blk.interp[0]), uint8(blk.interp[1])},
+				skip:     blk.skip,
+				isInter:  true,
+			}
+			if blk.refFrame[1] <= spec.INTRA_FRAME {
+				mi.mv[1] = mv{}
+			}
+		}
+	}
+}
+
+// searchInterBlock evaluates single reference inter modes for a block.
+func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
+	var g blockGeom
+	fe.setupGeom(&g, r, c, bsize)
+	s0 := &fe.snaps[depth][6]
+	sb := &fe.snaps[depth][7]
+	sp := &fe.snaps[depth][3]
+	s0.save(fe, r, c, bsize, 7, false, nil)
+	txbStart := s0.nTxbs
+	n := fe.grid.interNbr(r, c)
+	planes := 1
+	if g.hasChroma {
+		planes = 3
+	}
+	bestJ := int64(math.MaxInt64)
+	var best blockInfo
+	maxSplit := 0
+	if fe.cfg.txModeSelect && bsize > spec.BLOCK_4X4 && !fe.lossless {
+		maxSplit = min(fe.sp.interTxSplit, spec.MAX_VARTX_DEPTH)
+	}
+	skCtx := fe.grid.skipCtx(r, c)
+	for _, ref := range fe.activeRefs {
+		stp := new(mvStack)
+		fe.mvp.findMvStack(r, c, bsize, [2]int{ref, spec.NONE}, stp)
+		st := *stp
+		var cands []interCand
+		add := func(mode, idx int) {
+			cands = append(cands, interCand{mode: mode, refMvIdx: idx, m: predMvFor(&st, mode, idx, 0)})
+		}
+		add(spec.NEARESTMV, 0)
+		add(spec.NEARMV, 1)
+		for idx := 2; idx < 4 && st.numMvFound > idx; idx++ {
+			add(spec.NEARMV, idx)
+		}
+		add(spec.GLOBALMV, 0)
+		me := fe.motionSearch(&g, ref, &st)
+		bestIdx, bestR := 0, math.MaxInt
+		for idx := 0; idx < 3 && (idx == 0 || st.numMvFound > idx); idx++ {
+			p := predMvFor(&st, spec.NEWMV, idx, 0)
+			if rr := fe.mvRate(me, p); rr < bestR {
+				bestIdx, bestR = idx, rr
+			}
+		}
+		cands = append(cands, interCand{mode: spec.NEWMV, refMvIdx: bestIdx, m: me})
+		var seen [8]mv
+		nSeen := 0
+		isSeen := func(m mv) bool {
+			for _, x := range seen[:nSeen] {
+				if x == m {
+					return true
+				}
+			}
+			return false
+		}
+		for _, cd := range cands {
+			if cd.mode != spec.NEWMV {
+				if isSeen(cd.m) {
+					continue
+				}
+				seen[nSeen] = cd.m
+				nSeen++
+			} else if fe.sp.skipDupNew && isSeen(cd.m) {
+				continue
+			}
+			if !mvValid(cd.m) {
+				continue
+			}
+			s0.restore(fe)
+			blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true,
+				refFrame: [2]int{ref, spec.NONE}, yMode: cd.mode, refMvIdx: cd.refMvIdx,
+				interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}}
+			blk.mv[0] = cd.m
+			blk.stack = stp
+			blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
+			fe.storeInterMI(&blk, blk.txSize)
+			for p := 0; p < planes; p++ {
+				fe.interPredictPlane(&g, p)
+			}
+			modeRate := fe.interModeRate(&blk, &st, &n)
+			predDist := fe.blockSSE(&g, planes)
+			// skip candidate: prediction only
+			cnt := fe.countSink()
+			cnt.symbol(1, fe.cdf.Skip[skCtx][:])
+			jSkip := fe.rd(modeRate+cnt.cost, predDist)
+			sp.save(fe, r, c, bsize, 7, false, nil)
+			bc := fe.blockCtxFor(&g, true, cd.mode, nil)
+			candBestJ := jSkip
+			candSplit := -1
+			for split := 0; split <= maxSplit; split++ {
+				leaf := varTxLeaf(bsize, split)
+				if fe.lossless {
+					leaf = spec.TX_4X4
+				}
+				if split > 0 && leaf == varTxLeaf(bsize, split-1) {
+					break
+				}
+				sp.restore(fe)
+				blk.txSplit = split
+				blk.txSize = leaf
+				fe.storeInterMI(&blk, leaf)
+				dist, rate := fe.codeInterLuma(&g, &bc, leaf)
+				if g.hasChroma {
+					d2, r2 := fe.codeInterChroma(&g, &bc)
+					dist += d2
+					rate += r2
+				}
+				cnt := fe.countSink()
+				cnt.symbol(0, fe.cdf.Skip[skCtx][:])
+				if maxSplit > 0 || (fe.cfg.txModeSelect && bsize > spec.BLOCK_4X4 && !fe.lossless) {
+					writeVarTx(&cnt, &fe.cdf, &fe.grid, &blk)
+				}
+				j := fe.rd(rate+modeRate+cnt.cost, dist)
+				allZero := true
+				for i := txbStart; i < len(fe.txbs); i++ {
+					if fe.txbs[i].eob != 0 {
+						allZero = false
+						break
+					}
+				}
+				if !allZero && j < candBestJ {
+					candBestJ, candSplit = j, split
+					if candBestJ < bestJ {
+						blk.skip = false
+						blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
+						bestJ, best = candBestJ, blk
+						sb.save(fe, r, c, bsize, 7, true, s0)
+					}
+				}
+			}
+			if candSplit < 0 && jSkip < bestJ {
+				// skipped block: prediction only, maximal transform size
+				sp.restore(fe)
+				blk.skip = true
+				blk.txSplit = 0
+				blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
+				fe.storeInterMI(&blk, blk.txSize)
+				fe.appendSkipTxbs(&g)
+				blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
+				bestJ, best = jSkip, blk
+				sb.save(fe, r, c, bsize, 7, true, s0)
+			}
+		}
+	}
+	sb.restore(fe)
+	fe.blocks = append(fe.blocks, best)
+	return bestJ
+}
+
+// appendSkipTxbs records the (uncoded) transform blocks of a skipped inter
+// block so that the loop filter sees the right transform sizes, and resets
+// the coefficient contexts like the decoder.
+func (fe *frameEnc[P]) appendSkipTxbs(g *blockGeom) {
+	leaf := int(spec.Max_Tx_Size_Rect[g.miSize])
+	if fe.lossless {
+		leaf = spec.TX_4X4
+	}
+	fe.lumaInterTx(g, leaf, func(x, y int) {
+		fe.txbs = append(fe.txbs, txbInfo{plane: 0, x4: x >> 2, y4: y >> 2, txSz: leaf})
+	})
+	planes := 1
+	if g.hasChroma {
+		planes = 3
+		txSz := spec.TX_4X4
+		if !fe.lossless {
+			txSz = fe.getTxSizeUV(g.miSize)
+		}
+		stepX := int(spec.Tx_Width[txSz]) >> 2
+		stepY := int(spec.Tx_Height[txSz]) >> 2
+		planeSz := int(spec.Subsampled_Size[g.miSize][fe.subX][fe.subY])
+		num4x4W := int(spec.Num_4x4_Blocks_Wide[planeSz])
+		num4x4H := int(spec.Num_4x4_Blocks_High[planeSz])
+		maxX := (fe.miCols * spec.MI_SIZE) >> uint(fe.subX)
+		maxY := (fe.miRows * spec.MI_SIZE) >> uint(fe.subY)
+		baseX := (g.miCol >> uint(fe.subX)) * spec.MI_SIZE
+		baseY := (g.miRow >> uint(fe.subY)) * spec.MI_SIZE
+		for plane := 1; plane < 3; plane++ {
+			for y := 0; y < num4x4H; y += stepY {
+				for x := 0; x < num4x4W; x += stepX {
+					sx, sy := baseX+4*x, baseY+4*y
+					if sx >= maxX || sy >= maxY {
+						continue
+					}
+					fe.txbs = append(fe.txbs, txbInfo{plane: plane, x4: sx >> 2, y4: sy >> 2, txSz: txSz})
+				}
+			}
+		}
+	}
+	for plane := 0; plane < planes; plane++ {
+		subX, subY := fe.planeSub(plane)
+		for i := g.miCol >> uint(subX); i < (g.miCol+g.bw4)>>uint(subX); i++ {
+			fe.cc.aboveLevel[plane][i] = 0
+			fe.cc.aboveDc[plane][i] = 0
+		}
+		for i := g.miRow >> uint(subY); i < (g.miRow+g.bh4)>>uint(subY); i++ {
+			fe.cc.leftLevel[plane][i] = 0
+			fe.cc.leftDc[plane][i] = 0
+		}
+	}
+}

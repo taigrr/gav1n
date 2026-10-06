@@ -1,0 +1,228 @@
+package encoder
+
+import (
+	"github.com/taigrr/gav1n/internal/dsp/lf"
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+// buildLfTx fills the per-plane transform size maps used by the deblocking
+// filter from the coded transform blocks.
+func (fe *frameEnc[P]) buildLfTx() {
+	for p := 0; p < fe.numPlanes; p++ {
+		if len(fe.lfTx[p]) != fe.miRows*fe.miCols {
+			fe.lfTx[p] = make([]uint8, fe.miRows*fe.miCols)
+		}
+	}
+	for i := range fe.txbs {
+		tb := &fe.txbs[i]
+		subX, subY := fe.planeSub(tb.plane)
+		rows := (fe.miRows + subY) >> uint(subY)
+		cols := (fe.miCols + subX) >> uint(subX)
+		w4 := int(spec.Tx_Width[tb.txSz]) >> 2
+		h4 := int(spec.Tx_Height[tb.txSz]) >> 2
+		m := fe.lfTx[tb.plane]
+		for y := tb.y4; y < min(tb.y4+h4, rows); y++ {
+			for x := tb.x4; x < min(tb.x4+w4, cols); x++ {
+				m[y*fe.miCols+x] = uint8(tb.txSz)
+			}
+		}
+	}
+}
+
+func (fe *frameEnc[P]) lfLevel(lvls *[4]int, row, col, i int) int {
+	mi := fe.grid.at(row, col)
+	ref := max(int(mi.refFrame[0]), spec.INTRA_FRAME)
+	modeType := 0
+	if mi.isInter {
+		mode := int(mi.yMode)
+		if mode >= spec.NEARESTMV && mode != spec.GLOBALMV && mode != spec.GLOBAL_GLOBALMV {
+			modeType = 1
+		}
+	}
+	fp := fe.fp
+	return lf.Level(lvls[i], 0, false, 0, fp.lfDeltaEnabled, ref, fp.lfRefDeltas[ref], fp.lfModeDeltas[modeType])
+}
+
+func (fe *frameEnc[P]) lfEdge(lvls *[4]int, plane, pass, px, py, subX, subY int) (int, int) {
+	x := (px << uint(subX)) * spec.MI_SIZE
+	y := (py << uint(subY)) * spec.MI_SIZE
+	if x >= fe.seq.width || y >= fe.seq.height {
+		return 0, 0
+	}
+	if (pass == 0 && x == 0) || (pass == 1 && y == 0) {
+		return 0, 0
+	}
+	dx, dy := 1, 0
+	if pass == 1 {
+		dx, dy = 0, 1
+	}
+	row := min((py<<uint(subY))|subY, fe.miRows-1)
+	col := min((px<<uint(subX))|subX, fe.miCols-1)
+	xP, yP := px*4, py*4
+	prevRow := row - (dy << uint(subY))
+	prevCol := col - (dx << uint(subX))
+	info := fe.grid.at(row, col)
+	m := fe.lfTx[plane]
+	txSz := int(m[(row>>uint(subY))*fe.miCols+(col>>uint(subX))])
+	prevTxSz := int(m[(prevRow>>uint(subY))*fe.miCols+(prevCol>>uint(subX))])
+	planeSize := int(spec.Subsampled_Size[info.miSize][subX][subY])
+	isIntra := info.refFrame[0] <= spec.INTRA_FRAME
+	var isBlockEdge, isTxEdge bool
+	if pass == 0 {
+		isBlockEdge = xP%(4*int(spec.Num_4x4_Blocks_Wide[planeSize])) == 0
+		isTxEdge = xP%int(spec.Tx_Width[txSz]) == 0
+	} else {
+		isBlockEdge = yP%(4*int(spec.Num_4x4_Blocks_High[planeSize])) == 0
+		isTxEdge = yP%int(spec.Tx_Height[txSz]) == 0
+	}
+	if !isTxEdge || !(isBlockEdge || !info.skip || isIntra) {
+		return 0, 0
+	}
+	i := plane + 1
+	if plane == 0 {
+		i = pass
+	}
+	filterLen := lf.FilterLen(lf.FilterSize(txSz, prevTxSz, pass, plane), plane)
+	lvl := fe.lfLevel(lvls, row, col, i)
+	if lvl == 0 {
+		lvl = fe.lfLevel(lvls, prevRow, prevCol, i)
+	}
+	return filterLen, lvl
+}
+
+// deblockPlane applies the loop filter to one plane of pix with the given
+// frame levels (pass 0 = vertical edges first, then pass 1).
+func (fe *frameEnc[P]) deblockPlane(pix []P, stride, plane int, lvls *[4]int, passes int) {
+	subX, subY := fe.planeSub(plane)
+	cols := (fe.miCols + subX) >> uint(subX)
+	rows := (fe.miRows + subY) >> uint(subY)
+	sharp := fe.fp.lfSharpness
+	bd := fe.bitDepth
+	if passes&1 != 0 {
+		for px := 0; px < cols; px++ {
+			runStart, runLen, runFL, runLvl := 0, 0, 0, 0
+			flush := func() {
+				if runLen > 0 && runLvl > 0 {
+					lf.FilterEdge(pix, runStart*4*stride+px*4, stride, 1, runLen*4, runFL, runLvl, sharp, bd)
+				}
+				runLen = 0
+			}
+			for py := 0; py < rows; py++ {
+				fl, lvl := fe.lfEdge(lvls, plane, 0, px, py, subX, subY)
+				if runLen > 0 && (fl != runFL || lvl != runLvl) {
+					flush()
+				}
+				if runLen == 0 {
+					runStart, runFL, runLvl = py, fl, lvl
+				}
+				runLen++
+			}
+			flush()
+		}
+	}
+	if passes&2 != 0 {
+		for py := 0; py < rows; py++ {
+			runStart, runLen, runFL, runLvl := 0, 0, 0, 0
+			flush := func() {
+				if runLen > 0 && runLvl > 0 {
+					lf.FilterEdge(pix, py*4*stride+runStart*4, 1, stride, runLen*4, runFL, runLvl, sharp, bd)
+				}
+				runLen = 0
+			}
+			for px := 0; px < cols; px++ {
+				fl, lvl := fe.lfEdge(lvls, plane, 1, px, py, subX, subY)
+				if runLen > 0 && (fl != runFL || lvl != runLvl) {
+					flush()
+				}
+				if runLen == 0 {
+					runStart, runFL, runLvl = px, fl, lvl
+				}
+				runLen++
+			}
+			flush()
+		}
+	}
+}
+
+func (fe *frameEnc[P]) planeSSE(plane int, pix []P, stride int) int64 {
+	s := &fe.src[plane]
+	var sum int64
+	for y := 0; y < fe.visH[plane]; y++ {
+		a := s.pix[y*s.stride : y*s.stride+fe.visW[plane]]
+		b := pix[y*stride : y*stride+fe.visW[plane]]
+		for x := range a {
+			d := int64(a[x]) - int64(b[x])
+			sum += d * d
+		}
+	}
+	return sum
+}
+
+// pickLoopFilter searches deblocking levels per plane and applies them to
+// the reconstruction.
+func (fe *frameEnc[P]) pickLoopFilter() {
+	fp := fe.fp
+	fp.lfLevel = [4]int{}
+	if fe.lossless || fe.sp.noLoopFilter {
+		return
+	}
+	fe.buildLfTx()
+	try := func(plane int, lvls *[4]int, passes int) int64 {
+		rp := &fe.rec[plane]
+		tmp := fe.lfScratch[plane]
+		copy(tmp, rp.pix)
+		fe.deblockPlane(tmp, rp.stride, plane, lvls, passes)
+		return fe.planeSSE(plane, tmp, rp.stride)
+	}
+	guess := min(max(int(float64(fe.qIdx)*0.3)-4, 0), 63)
+	search := func(plane int, idx []int, passes int) int {
+		var lv [4]int
+		eval := func(l int) int64 {
+			for _, i := range idx {
+				lv[i] = l
+			}
+			return try(plane, &lv, passes)
+		}
+		best := guess
+		bestSSE := eval(best)
+		if s := eval(0); s <= bestSSE {
+			best, bestSSE = 0, s
+		}
+		for step := 8; step >= 1; step >>= 1 {
+			for {
+				moved := false
+				for _, cand := range []int{best - step, best + step} {
+					if cand < 0 || cand > 63 {
+						continue
+					}
+					if s := eval(cand); s < bestSSE {
+						best, bestSSE, moved = cand, s, true
+					}
+				}
+				if !moved {
+					break
+				}
+			}
+		}
+		return best
+	}
+	for p := 0; p < fe.numPlanes; p++ {
+		if len(fe.lfScratch[p]) != len(fe.rec[p].pix) {
+			fe.lfScratch[p] = make([]P, len(fe.rec[p].pix))
+		}
+	}
+	l0 := search(0, []int{0, 1}, 3)
+	fp.lfLevel[0], fp.lfLevel[1] = l0, l0
+	if fe.numPlanes > 1 && (fp.lfLevel[0] != 0 || fp.lfLevel[1] != 0) {
+		fp.lfLevel[2] = search(1, []int{2}, 3)
+		fp.lfLevel[3] = search(2, []int{3}, 3)
+	}
+	lv := fp.lfLevel
+	for p := 0; p < fe.numPlanes; p++ {
+		if p > 0 && lv[p+1] == 0 {
+			continue
+		}
+		rp := &fe.rec[p]
+		fe.deblockPlane(rp.pix, rp.stride, p, &lv, 3)
+	}
+}

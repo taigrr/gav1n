@@ -1,0 +1,345 @@
+package encoder
+
+import (
+	"math"
+
+	"github.com/taigrr/gav1n/internal/dsp/mc"
+	"github.com/taigrr/gav1n/internal/pixel"
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+const meBorder = 192
+
+// refPic is a reconstructed reference frame.
+type refPic[P pixel.Pixel] struct {
+	planes     [3]planeBuf[P]
+	padY       planeBuf[P] // luma padded by meBorder for motion search
+	orderHint  int
+	frameType  int
+	cdf        CDFContext
+	motion     *savedMotion
+	savedOrder [spec.TOTAL_REFS_PER_FRAME]int
+	lfRef      [spec.TOTAL_REFS_PER_FRAME]int
+	lfMode     [2]int
+}
+
+// makeRef snapshots the current reconstruction as a reference.
+func (fe *frameEnc[P]) makeRef(dst *refPic[P]) {
+	for p := 0; p < fe.numPlanes; p++ {
+		src := &fe.rec[p]
+		if len(dst.planes[p].pix) != len(src.pix) {
+			dst.planes[p] = newPlane[P](src.w, src.h)
+		}
+		copy(dst.planes[p].pix, src.pix)
+	}
+	w, h := fe.visW[0], fe.visH[0]
+	pw, ph := w+2*meBorder, h+2*meBorder
+	if dst.padY.w != pw || dst.padY.h != ph {
+		dst.padY = newPlane[P](pw, ph)
+	}
+	s := &fe.rec[0]
+	for y := 0; y < ph; y++ {
+		sy := min(max(y-meBorder, 0), h-1)
+		row := dst.padY.pix[y*pw : (y+1)*pw]
+		srow := s.pix[sy*s.stride : sy*s.stride+w]
+		left := srow[0]
+		right := srow[w-1]
+		for x := 0; x < meBorder; x++ {
+			row[x] = left
+			row[meBorder+w+x] = right
+		}
+		copy(row[meBorder:meBorder+w], srow)
+	}
+}
+
+// interPredictPlane builds the inter prediction of one plane of the block
+// into the reconstruction (mirrors the decoder's predict_inter driver for
+// single and compound-average prediction).
+func (fe *frameEnc[P]) interPredictPlane(g *blockGeom, plane int) {
+	subX, subY := fe.planeSub(plane)
+	planeSz := int(spec.Subsampled_Size[g.miSize][subX][subY])
+	num4x4W := int(spec.Num_4x4_Blocks_Wide[planeSz])
+	num4x4H := int(spec.Num_4x4_Blocks_High[planeSz])
+	baseX := (g.miCol >> uint(subX)) * spec.MI_SIZE
+	baseY := (g.miRow >> uint(subY)) * spec.MI_SIZE
+	candRow := (g.miRow >> uint(subY)) << uint(subY)
+	candCol := (g.miCol >> uint(subX)) << uint(subX)
+	predW := blockWidth(g.miSize) >> uint(subX)
+	predH := blockHeight(g.miSize) >> uint(subY)
+	someUseIntra := false
+	for rr := 0; rr < num4x4H<<uint(subY); rr++ {
+		for cc := 0; cc < num4x4W<<uint(subX); cc++ {
+			if candRow+rr >= fe.miRows || candCol+cc >= fe.miCols {
+				continue
+			}
+			if fe.grid.at(candRow+rr, candCol+cc).refFrame[0] == spec.INTRA_FRAME {
+				someUseIntra = true
+			}
+		}
+	}
+	if someUseIntra {
+		predW = num4x4W * 4
+		predH = num4x4H * 4
+		candRow = g.miRow
+		candCol = g.miCol
+	}
+	rr := 0
+	for y := 0; y < num4x4H*4; y += predH {
+		cc := 0
+		for x := 0; x < num4x4W*4; x += predW {
+			fe.predictInter(plane, baseX+x, baseY+y, predW, predH, candRow+rr, candCol+cc)
+			cc++
+		}
+		rr++
+	}
+}
+
+func (fe *frameEnc[P]) refPlane(refFrame, plane int) (*refPic[P], []P, int, int, int) {
+	rp := fe.refs[fe.fp.refFrameIdx[refFrame-spec.LAST_FRAME]]
+	subX, subY := fe.planeSub(plane)
+	pb := &rp.planes[plane]
+	return rp, pb.pix, pb.stride, ((fe.seq.width + subX) >> uint(subX)) - 1, ((fe.seq.height + subY) >> uint(subY)) - 1
+}
+
+func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
+	cand := fe.grid.at(candRow, candCol)
+	isCompound := cand.refFrame[1] > spec.INTRA_FRAME
+	rnd := mc.RoundingVars(fe.bitDepth, isCompound)
+	subX, subY := fe.planeSub(plane)
+	dstp := &fe.rec[plane]
+	dst := dstp.pix[y*dstp.stride+x:]
+	nref := 1 + b2i(isCompound)
+	const ps = mc.MaxBlock
+	for refList := 0; refList < nref; refList++ {
+		refFrame := int(cand.refFrame[refList])
+		m := cand.mv[refList]
+		_, ref, refStride, lastX, lastY := fe.refPlane(refFrame, plane)
+		sx, sy, stepX, stepY := mc.ScaleMV(x, y, int(m[0]), int(m[1]), subX, subY, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+		if !isCompound {
+			mc.PredictSingle(dst, dstp.stride, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
+				int(cand.interp[1]), int(cand.interp[0]), fe.bitDepth, rnd)
+			return
+		}
+		mc.BlockInterPred(fe.interPreds[refList][:], ps, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
+			int(cand.interp[1]), int(cand.interp[0]), rnd)
+	}
+	mc.Avg(dst, dstp.stride, fe.interPreds[0][:], fe.interPreds[1][:], ps, w, h, fe.bitDepth, rnd)
+}
+
+// sadPadded computes the luma SAD of the block at (x, y) against the padded
+// reference at full-pel offset (dx, dy).
+func (fe *frameEnc[P]) sadPadded(rp *refPic[P], x, y, w, h, dx, dy int) int64 {
+	s := &fe.src[0]
+	pr := &rp.padY
+	ox := x + dx + meBorder
+	oy := y + dy + meBorder
+	var sum int64
+	for i := 0; i < h; i++ {
+		a := s.pix[(y+i)*s.stride+x : (y+i)*s.stride+x+w]
+		b := pr.pix[(oy+i)*pr.stride+ox : (oy+i)*pr.stride+ox+w]
+		var rs int32
+		for j := range a {
+			d := int32(a[j]) - int32(b[j])
+			if d < 0 {
+				d = -d
+			}
+			rs += d
+		}
+		sum += int64(rs)
+	}
+	return sum
+}
+
+// mvRate estimates the rate of coding mv against pred (1/512 bit units).
+func (fe *frameEnc[P]) mvRate(m, pred mv) int {
+	s := fe.countSink()
+	writeMv(&s, &fe.cdf, mv{m[0] - pred[0], m[1] - pred[1]}, fe.fp.highPrecMv, false, 0)
+	return s.cost
+}
+
+func mvValid(m mv) bool {
+	const lim = (1 << 14) - 1
+	return m[0] > -lim && m[0] < lim && m[1] > -lim && m[1] < lim
+}
+
+// motionSearch finds a motion vector for the block against refFrame.
+func (fe *frameEnc[P]) motionSearch(g *blockGeom, refFrame int, st *mvStack) mv {
+	rp := fe.refs[fe.fp.refFrameIdx[refFrame-spec.LAST_FRAME]]
+	bw := blockWidth(g.miSize)
+	bh := blockHeight(g.miSize)
+	x, y := g.miCol*4, g.miRow*4
+	w := min(bw, fe.visW[0]-x)
+	h := min(bh, fe.visH[0]-y)
+	if w <= 0 || h <= 0 {
+		return mv{}
+	}
+	pred := st.refStackMv[0][0]
+	if st.numMvFound == 0 {
+		pred = st.globalMvs[0]
+	}
+	lamSad := math.Sqrt(float64(fe.lambda) / 16)
+	rateCost := func(m mv) int64 {
+		return int64(lamSad * float64(fe.mvRate(m, pred)) / costOne)
+	}
+	minX := -x - meBorder + 8
+	maxX := fe.visW[0] - x + meBorder - w - 8
+	minY := -y - meBorder + 8
+	maxY := fe.visH[0] - y + meBorder - h - 8
+	inRange := func(dx, dy int) bool { return dx >= minX && dx <= maxX && dy >= minY && dy <= maxY }
+	cost := func(dx, dy int) int64 {
+		return fe.sadPadded(rp, x, y, w, h, dx, dy) + rateCost(mv{int32(dy * 8), int32(dx * 8)})
+	}
+	// starting points
+	bestDx, bestDy := 0, 0
+	best := int64(math.MaxInt64)
+	tryStart := func(m mv) {
+		dx := int((m[1] + 4) >> 3)
+		dy := int((m[0] + 4) >> 3)
+		if !inRange(dx, dy) {
+			return
+		}
+		if c := cost(dx, dy); c < best {
+			best, bestDx, bestDy = c, dx, dy
+		}
+	}
+	tryStart(mv{})
+	for i := 0; i < min(st.numMvFound, 4); i++ {
+		tryStart(st.refStackMv[i][0])
+	}
+	rng := fe.sp.meRange
+	cx, cy := bestDx, bestDy
+	for step := rng; step >= 1; step >>= 1 {
+		for {
+			moved := false
+			for _, d := range [8][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, 1}, {-1, 1}, {1, -1}} {
+				dx, dy := cx+d[0]*step, cy+d[1]*step
+				if !inRange(dx, dy) || abs(dx-bestDx) > 4*rng || abs(dy-bestDy) > 4*rng {
+					continue
+				}
+				if c := cost(dx, dy); c < best {
+					best, cx, cy, moved = c, dx, dy, true
+				}
+			}
+			if !moved {
+				break
+			}
+		}
+	}
+	bestMv := mv{int32(cy * 8), int32(cx * 8)}
+	// sub-pel refinement with the actual interpolation filter
+	tmp := fe.tmpBuf[:bw*bh]
+	_, ref, refStride, lastX, lastY := fe.refPlane(refFrame, 0)
+	rnd := mc.RoundingVars(fe.bitDepth, false)
+	subCost := func(m mv) int64 {
+		sx, sy, stepX, stepY := mc.ScaleMV(x, y, int(m[0]), int(m[1]), 0, 0, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+		mc.PredictSingle(tmp, bw, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, bw, bh, fe.fp.interpFilterOr(), fe.fp.interpFilterOr(), fe.bitDepth, rnd)
+		return fe.satd(0, x, y, (w+3)&^3, (h+3)&^3, tmp, bw) + rateCost(m)
+	}
+	bestSub := subCost(bestMv)
+	steps := []int32{4, 2}
+	if fe.fp.highPrecMv {
+		steps = append(steps, 1)
+	}
+	if fe.sp.subpelSteps < len(steps) {
+		steps = steps[:fe.sp.subpelSteps]
+	}
+	for _, s := range steps {
+		c := bestMv
+		for _, d := range [8][2]int32{{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, 1}, {-1, 1}, {1, -1}} {
+			m := mv{c[0] + d[0]*s, c[1] + d[1]*s}
+			if !mvValid(m) {
+				continue
+			}
+			if v := subCost(m); v < bestSub {
+				bestSub, bestMv = v, m
+			}
+		}
+	}
+	return bestMv
+}
+
+func (f *frameParams) interpFilterOr() int {
+	if f.interpFilter == spec.SWITCHABLE {
+		return spec.EIGHTTAP
+	}
+	return f.interpFilter
+}
+
+func (fe *frameEnc[P]) relDist(a, b int) int {
+	bitsN := fe.seq.orderHintBits
+	diff := a - b
+	m := 1 << uint(bitsN-1)
+	return (diff & (m - 1)) - (diff & m)
+}
+
+// setupRefs prepares per-frame reference state: grid reset, CDF loading
+// from the primary reference and MV prediction inputs.
+func (fe *frameEnc[P]) setupRefs(fp *frameParams, frameCDF *CDFContext) {
+	for i := range fe.grid.mi {
+		fe.grid.mi[i] = miInfo{refFrame: [2]int8{refNone, refNone}}
+	}
+	if len(fe.txTypes) != fe.miRows*fe.miCols {
+		fe.txTypes = make([]uint8, fe.miRows*fe.miCols)
+	}
+	fe.activeRefs = fe.activeRefs[:0]
+	if fp.frameIsIntra {
+		return
+	}
+	if fp.primaryRef != spec.PRIMARY_REF_NONE {
+		*frameCDF = fe.refs[fp.refFrameIdx[fp.primaryRef]].cdf
+		frameCDF.ResetCounts()
+	}
+	m := &fe.mvp
+	*m = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols, allowHP: fp.highPrecMv,
+		orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
+	for i := 0; i < spec.REFS_PER_FRAME; i++ {
+		ref := spec.LAST_FRAME + i
+		h := fe.refs[fp.refFrameIdx[i]].orderHint
+		m.refOrderHint[ref] = h
+		if fe.relDist(h, fp.orderHint) > 0 {
+			m.refFrameSignBias[ref] = 1
+		}
+	}
+	fe.activeRefs = append(fe.activeRefs, spec.LAST_FRAME)
+}
+
+// updateRefs stores the reconstructed frame into the refreshed slots.
+func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
+	var shared *refPic[P]
+	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
+		if fp.refreshFlags&(1<<uint(i)) == 0 {
+			continue
+		}
+		if shared == nil {
+			shared = fe.freeRef()
+			fe.makeRef(shared)
+			shared.orderHint = fp.orderHint
+			shared.frameType = fp.frameType
+			if fp.disableEndUpd || fp.disableCDFUpd {
+				shared.cdf = *frameCDF
+			} else {
+				shared.cdf = fe.endCDF
+			}
+		}
+		fe.refs[i] = shared
+	}
+}
+
+// freeRef returns a refPic not referenced by any slot (reusing buffers).
+func (fe *frameEnc[P]) freeRef() *refPic[P] {
+	for _, r := range fe.refPool {
+		used := false
+		for _, s := range fe.refs {
+			if s == r {
+				used = true
+				break
+			}
+		}
+		if !used {
+			return r
+		}
+	}
+	r := &refPic[P]{}
+	fe.refPool = append(fe.refPool, r)
+	return r
+}
