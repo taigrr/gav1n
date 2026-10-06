@@ -124,6 +124,18 @@ func (d *Decoder) Sequence() *SequenceHeader { return d.seq }
 // Decode processes a chunk of low-overhead-format OBUs (typically one
 // temporal unit).
 func (d *Decoder) Decode(data []byte) error {
+	// A temporal unit outputs a single frame unless all layers are requested
+	// (spec 7.18.1): with several spatial layers only the last shown frame of
+	// the unit (the highest layer) is output.
+	first := len(d.pending)
+	defer func() {
+		if !d.opts.AllLayers && len(d.pending)-first > 1 {
+			for _, p := range d.pending[first : len(d.pending)-1] {
+				p.task.release()
+			}
+			d.pending = append(d.pending[:first], d.pending[len(d.pending)-1])
+		}
+	}()
 	for len(data) > 0 {
 		hdr := data[0]
 		if hdr&0x80 != 0 {
