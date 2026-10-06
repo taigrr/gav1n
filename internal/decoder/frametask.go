@@ -1,0 +1,341 @@
+package decoder
+
+import (
+	"math"
+	"sync"
+	"sync/atomic"
+
+	"github.com/taigrr/gav1n/internal/bitio"
+	"github.com/taigrr/gav1n/internal/spec"
+)
+
+// frameTask tracks the asynchronous decode of one frame. Reference slots,
+// pending outputs and dependent frames hold references to it.
+type frameTask struct {
+	done   chan struct{}
+	miDone chan struct{} // frame, cdf and mi are valid once closed
+	frame  *Frame
+	cdf    *CDFContext
+	mi     *FrameMI
+	saved  *savedState
+	err    error
+	refs   atomic.Int32
+
+	// rows is the number of luma rows of frame that are final.
+	rows   atomic.Int32
+	mu     sync.Mutex
+	cond   *sync.Cond
+	miOnce sync.Once
+}
+
+func newTask() *frameTask {
+	t := &frameTask{done: make(chan struct{}), miDone: make(chan struct{})}
+	t.cond = sync.NewCond(&t.mu)
+	t.refs.Store(1)
+	return t
+}
+
+// publishMI marks frame/cdf/mi as available to dependent frames.
+func (t *frameTask) publishMI() { t.miOnce.Do(func() { close(t.miDone) }) }
+
+// publishRows records that luma rows [0, n) of frame are final.
+func (t *frameTask) publishRows(n int) {
+	if int32(n) <= t.rows.Load() {
+		return
+	}
+	t.mu.Lock()
+	t.rows.Store(int32(n))
+	t.cond.Broadcast()
+	t.mu.Unlock()
+}
+
+// waitRows blocks until luma rows [0, n) of frame are final.
+func (t *frameTask) waitRows(n int) {
+	if t == nil || int32(n) <= t.rows.Load() {
+		return
+	}
+	t.mu.Lock()
+	for t.rows.Load() < int32(n) {
+		t.cond.Wait()
+	}
+	t.mu.Unlock()
+}
+
+func (t *frameTask) acquire() {
+	if t != nil {
+		t.refs.Add(1)
+	}
+}
+
+func (t *frameTask) release() {
+	if t == nil {
+		return
+	}
+	if t.refs.Add(-1) == 0 {
+		t.frame.Unref()
+		t.frame = nil
+		t.mi, t.cdf = nil, nil
+		if t.saved != nil {
+			savedPool.Put(t.saved)
+			t.saved = nil
+		}
+	}
+}
+
+func (t *frameTask) wait() error {
+	<-t.done
+	return t.err
+}
+
+func (t *frameTask) isDone() bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+		return false
+	}
+}
+
+type pendingOut struct {
+	task       *frameTask
+	grain      FilmGrainParams
+	applyGrain bool
+	seq        *SequenceHeader
+}
+
+func (d *Decoder) getWorker() *Decoder {
+	d.wmu.Lock()
+	defer d.wmu.Unlock()
+	if n := len(d.free); n > 0 {
+		w := d.free[n-1]
+		d.free = d.free[:n-1]
+		return w
+	}
+	return &Decoder{cdf: new(CDFContext), saved: new(CDFContext)}
+}
+
+func (d *Decoder) putWorker(w *Decoder) {
+	w.tileData = w.tileData[:0]
+	for i := range w.refs {
+		w.refs[i] = refSlot{}
+	}
+	w.task = nil
+	d.wmu.Lock()
+	d.free = append(d.free, w)
+	d.wmu.Unlock()
+}
+
+func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
+	w := d.getWorker()
+	w.opts, w.seq, w.pool, w.refs = d.opts, d.seq, d.pool, d.refs
+	w.frameNum = d.frameNum
+	w.inflightMax = max(1, min(d.threads(), d.frameThreads()))
+	w.temporalID, w.spatialID = d.temporalID, d.spatialID
+	w.fh = FrameHeader{TemporalID: d.temporalID, SpatialID: d.spatialID}
+	err := w.parseUncompressedHeader(r, &w.fh)
+	for i := range d.refs {
+		d.refs[i].valid = w.refs[i].valid
+		d.refs[i].orderHint = w.refs[i].orderHint
+	}
+	if err != nil {
+		d.putWorker(w)
+		return err
+	}
+	if traceHeader != nil {
+		traceHeader(w)
+	}
+	fh := &w.fh
+	if fh.ShowExistingFrame {
+		slot := d.refs[fh.FrameToShowMapIdx]
+		slot.task.acquire()
+		d.pending = append(d.pending, pendingOut{task: slot.task, grain: fh.FilmGrain, applyGrain: fh.FilmGrain.ApplyGrain, seq: d.seq})
+		if fh.FrameType == spec.KEY_FRAME {
+			for i := range d.refs {
+				slot.task.acquire()
+				d.refs[i].task.release()
+				d.refs[i] = slot
+			}
+		}
+		d.putWorker(w)
+		return nil
+	}
+	d.seenFrameHeader = true
+	task := newTask()
+	w.task = task
+	for i := range w.refs {
+		w.refs[i].task.acquire()
+	}
+	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
+		if (fh.RefreshFrameFlags>>uint(i))&1 == 0 {
+			continue
+		}
+		task.acquire()
+		d.refs[i].task.release()
+		d.refs[i] = slotFromHeader(fh, d.seq, task)
+	}
+	if fh.ShowFrame {
+		task.acquire()
+		d.pending = append(d.pending, pendingOut{task: task, grain: fh.FilmGrain, applyGrain: fh.FilmGrain.ApplyGrain, seq: d.seq})
+	}
+	d.w, d.task = w, task
+	d.tileJobs = nil
+	d.frameNum++
+	return nil
+}
+
+// launchFrame starts decoding the frame in progress on its worker.
+func (d *Decoder) launchFrame() {
+	w, task, jobs := d.w, d.task, d.tileJobs
+	d.w, d.task, d.tileJobs = nil, nil, nil
+	maxInflight := max(1, min(d.threads(), d.frameThreads()))
+	for len(d.inflight) >= maxInflight {
+		d.inflight[0].wait()
+		d.inflight = d.inflight[1:]
+	}
+	d.inflight = append(d.inflight, task)
+	if maxInflight == 1 {
+		d.runFrame(w, task, jobs)
+		return
+	}
+	go d.runFrame(w, task, jobs)
+}
+
+func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
+	defer func() {
+		if r := recover(); r != nil {
+			task.err = invalidf("frame decode panic: %v", r)
+		}
+		for i := range w.refs {
+			w.refs[i].task.release()
+		}
+		task.publishMI()
+		task.publishRows(math.MaxInt32)
+		close(task.done)
+		task.release()
+		d.putWorker(w)
+	}()
+	fh := &w.fh
+	waitSlot := func(s int) error {
+		t := w.refs[s].task
+		if t == nil {
+			return nil
+		}
+		<-t.miDone
+		if t.frame == nil || t.mi == nil {
+			if err := t.wait(); err != nil {
+				return err
+			}
+			if t.frame == nil {
+				return invalidf("reference frame failed to decode")
+			}
+		}
+		w.refs[s].frame, w.refs[s].cdf, w.refs[s].mi = t.frame, t.cdf, t.mi
+		return nil
+	}
+	if !fh.FrameIsIntra {
+		for _, s := range fh.RefFrameIdx {
+			if err := waitSlot(s); err != nil {
+				task.err = err
+				return
+			}
+		}
+	}
+	if fh.PrimaryRefFrame != spec.PRIMARY_REF_NONE {
+		s := fh.RefFrameIdx[fh.PrimaryRefFrame]
+		if err := waitSlot(s); err != nil {
+			task.err = err
+			return
+		}
+		if w.refs[s].cdf == nil {
+			task.err = invalidf("primary_ref_frame without saved CDFs")
+			return
+		}
+		*w.cdf = *w.refs[s].cdf
+		w.cdf.ResetCounts()
+	} else {
+		w.cdf.InitNonCoeff()
+		w.cdf.InitCoeff(fh.BaseQIdx)
+	}
+	if err := w.startFrame(); err != nil {
+		task.err = err
+		return
+	}
+	decode := w.decodeFrameTiles
+	if w.canPipeline() {
+		decode = w.decodeFramePipelined
+	}
+	if err := decode(jobs); err != nil {
+		task.err = err
+		if w.cur != nil {
+			w.cur.Unref()
+			w.cur = nil
+		}
+	}
+}
+
+// Outputs returns the frames whose decoding has completed, in output order.
+func (d *Decoder) Outputs() []Output {
+	var out []Output
+	for len(d.pending) > 0 && d.pending[0].task.isDone() {
+		p := d.pending[0]
+		d.pending = d.pending[1:]
+		if p.task.err != nil {
+			if d.err == nil {
+				d.err = p.task.err
+			}
+			p.task.release()
+			continue
+		}
+		p.task.frame.Ref()
+		out = append(out, Output{Frame: p.task.frame, FilmGrain: p.grain, ApplyGrain: p.applyGrain, Seq: p.seq})
+		p.task.release()
+	}
+	return out
+}
+
+// Drain waits for all frames in flight; their outputs become available via
+// Outputs. It returns the first decode error encountered, if any.
+func (d *Decoder) Drain() error {
+	for _, t := range d.inflight {
+		t.wait()
+	}
+	d.inflight = nil
+	for _, p := range d.pending {
+		if p.task.err != nil && d.err == nil {
+			d.err = p.task.err
+		}
+	}
+	return d.err
+}
+
+// Err returns the first asynchronous decode error.
+func (d *Decoder) Err() error { return d.err }
+
+// innerThreads is the goroutine fan-out used inside one frame (loop
+// restoration stripes, reconstruction of tile columns).
+func (d *Decoder) innerThreads() int {
+	return d.threads()
+}
+
+// frameThreads is the maximum number of frames decoded concurrently.
+func (d *Decoder) frameThreads() int {
+	if d.opts.FrameThreads > 0 {
+		return d.opts.FrameThreads
+	}
+	return 8
+}
+
+// tileBuf returns a buffer for the tile data of the frame in progress. Tile
+// data must outlive Decode (the frame decodes asynchronously), so buffers are
+// owned by the worker decoding the frame and reused once it is free again.
+func (d *Decoder) tileBuf(n int) []byte {
+	w := d.w
+	if w.tileData == nil || cap(w.tileData)-len(w.tileData) < n {
+		// grow: keep previous groups' slices valid by allocating fresh
+		c := max(2*cap(w.tileData), n, 64<<10)
+		w.tileData = make([]byte, 0, c)
+	}
+	off := len(w.tileData)
+	w.tileData = w.tileData[:off+n]
+	return w.tileData[off : off+n : off+n]
+}

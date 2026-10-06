@@ -1,0 +1,6 @@
+testdata/ref/
+*.test
+*.prof
+.crush/
+testdata/vectors/*.ivf
+testdata/vectors/*.md5

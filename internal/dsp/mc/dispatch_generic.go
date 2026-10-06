@@ -1,0 +1,25 @@
+//go:build !goexperiment.simd || !(amd64 || arm64)
+
+package mc
+
+import "github.com/taigrr/gav1n/internal/pixel"
+
+func hFilter2(out, row []int32, f *[8]int16, r0, r2 int) { hFilterScalar(out, row, f, r0, r2) }
+
+func widenBlock[P pixel.Pixel](d []int32, dStride int, s []P, sStride, w, h int, sh uint) {
+	widenBlockScalar(d, dStride, s, sStride, w, h, sh)
+}
+
+func hBlock[P pixel.Pixel](d []int32, dStride int, s []P, sStride, w, h int, f *[8]int16, r0, r2 int) {
+	hBlockScalar(d, dStride, s, sStride, w, h, f, r0, r2)
+}
+
+func vFilter(dst []int32, dstStride int, inter []int32, w, h int, f *[8]int16, r1 int) {
+	vFilterScalar(dst, dstStride, inter, w, h, f, r1)
+}
+
+func avgRow(out, a, b []int32, sh int, maxv int32) { avgRowScalar(out, a, b, sh, maxv) }
+
+func distRow(out, a, b []int32, fwd, bck int32, sh int, maxv int32) {
+	distRowScalar(out, a, b, fwd, bck, sh, maxv)
+}

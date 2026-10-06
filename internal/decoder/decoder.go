@@ -1,0 +1,222 @@
+package decoder
+
+import (
+	"github.com/taigrr/gav1n/internal/bitio"
+	"github.com/taigrr/gav1n/internal/spec"
+	"sync"
+)
+
+// Frame is a decoded picture plus the per-frame side information that is
+// stored with references.
+type Frame struct {
+	Width, Height    int // FrameWidth/UpscaledWidth after upscaling
+	BitDepth         int
+	SubX, SubY       int
+	NumPlanes        int
+	Pix8             [3][]uint8
+	Pix16            [3][]uint16
+	Stride           [3]int
+	PW, PH           [3]int // plane allocated (padded) dims
+	MI               FrameMI
+	RenderW, RenderH int
+	FrameType        int
+	ShowableFrame    bool
+	FilmGrain        FilmGrainParams
+	refs             int32
+	pool             *framePool
+}
+
+func newFrame(w, h, bitDepth, subX, subY, numPlanes int) *Frame {
+	f := &Frame{Width: w, Height: h, BitDepth: bitDepth, SubX: subX, SubY: subY, NumPlanes: numPlanes}
+	for p := 0; p < numPlanes; p++ {
+		pw, ph := w, h
+		if p > 0 {
+			pw, ph = (w+subX)>>subX, (h+subY)>>subY
+		}
+		// round up to 8-aligned coded size plus margin for block overhang
+		aw := (pw + 127 + 64) &^ 63
+		ah := (ph + 127 + 64) &^ 63
+		f.PW[p], f.PH[p], f.Stride[p] = pw, ph, aw
+		if bitDepth == 8 {
+			f.Pix8[p] = make([]uint8, aw*ah)
+		} else {
+			f.Pix16[p] = make([]uint16, aw*ah)
+		}
+	}
+	return f
+}
+
+// Output is a frame ready to be returned to the caller.
+type Output struct {
+	Frame      *Frame
+	FilmGrain  FilmGrainParams
+	ApplyGrain bool
+	Seq        *SequenceHeader
+}
+
+// Options configure a Decoder.
+type Options struct {
+	OperatingPoint int
+	AllLayers      bool
+	// Threads limits worker goroutines (0 = GOMAXPROCS).
+	Threads int
+	// FrameThreads limits frames decoded concurrently (0 = 8).
+	FrameThreads int
+	// SkipFilters disables in-loop filters for debugging (bit 0 deblock,
+	// bit 1 cdef, bit 2 restoration). Output is then non-conformant.
+	SkipFilters int
+	// ParseOnly skips reconstruction (benchmarking the entropy decoding
+	// critical path); output frames contain garbage.
+	ParseOnly bool
+}
+
+// Decoder holds the full AV1 decoding state.
+type Decoder struct {
+	opts  Options
+	seq   *SequenceHeader
+	refs  [spec.NUM_REF_FRAMES]refSlot
+	cdf   *CDFContext
+	saved *CDFContext
+
+	fh              FrameHeader
+	seenFrameHeader bool
+	tileNum         int
+	cur             *Frame
+	frameHdrBits    []byte
+
+	out []Output
+
+	temporalID, spatialID int
+
+	// mf holds MotionFieldMvs for the current frame (owned by mvpred.go).
+	mf motionField
+
+	frameNum int
+
+	fs     frameState
+	pool   *framePool
+	cdef   cdefState
+	tiles  []*tileState
+	rtiles []*tileState
+	recs   []*tileRecord
+
+	// frame threading (main decoder only)
+	w           *Decoder   // worker holding the frame in progress
+	task        *frameTask // task of the frame in progress (also set on workers)
+	tileJobs    []tileJob
+	tileData    []byte
+	inflightMax int // frames in flight (copied to workers) // worker-owned copy of the frame's tile data
+	pending     []pendingOut
+	inflight    []*frameTask
+	wmu         sync.Mutex
+	free        []*Decoder
+	err         error
+}
+
+// New returns a Decoder.
+func New(opts Options) *Decoder {
+	return &Decoder{opts: opts, cdf: new(CDFContext), saved: new(CDFContext), pool: &framePool{}}
+}
+
+// Sequence returns the active sequence header (nil before the first one).
+func (d *Decoder) Sequence() *SequenceHeader { return d.seq }
+
+// Decode processes a chunk of low-overhead-format OBUs (typically one
+// temporal unit).
+func (d *Decoder) Decode(data []byte) error {
+	for len(data) > 0 {
+		hdr := data[0]
+		if hdr&0x80 != 0 {
+			return invalidf("forbidden bit set")
+		}
+		obuType := int(hdr>>3) & 15
+		ext := hdr&4 != 0
+		hasSize := hdr&2 != 0
+		pos := 1
+		tid, sid := 0, 0
+		if ext {
+			if len(data) < 2 {
+				return invalidf("truncated OBU header")
+			}
+			tid = int(data[1] >> 5)
+			sid = int(data[1]>>3) & 3
+			pos = 2
+		}
+		var size int
+		if hasSize {
+			v, n := bitio.ReadLEB128(data[pos:])
+			if n == 0 {
+				return invalidf("bad leb128")
+			}
+			pos += n
+			size = int(v)
+		} else {
+			size = len(data) - pos
+		}
+		if size < 0 || pos+size > len(data) {
+			return invalidf("OBU size %d exceeds data", size)
+		}
+		payload := data[pos : pos+size]
+		data = data[pos+size:]
+		if obuType != obuSequenceHeader && obuType != obuTemporalDelimiter && ext && d.seq != nil &&
+			d.seq.OperatingPointIdc != 0 && !d.opts.AllLayers {
+			inT := (d.seq.OperatingPointIdc >> uint(tid)) & 1
+			inS := (d.seq.OperatingPointIdc >> uint(sid+8)) & 1
+			if inT == 0 || inS == 0 {
+				continue
+			}
+		}
+		d.temporalID, d.spatialID = tid, sid
+		if err := d.decodeOBU(obuType, payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
+	switch obuType {
+	case obuSequenceHeader:
+		s, err := parseSequenceHeader(bitio.NewReader(payload), d.opts.OperatingPoint)
+		if err != nil {
+			return err
+		}
+		d.seq = s
+	case obuTemporalDelimiter:
+		d.seenFrameHeader = false
+	case obuFrameHeader, obuRedundantFrameHeader:
+		if d.seq == nil {
+			return invalidf("frame header before sequence header")
+		}
+		if d.seenFrameHeader {
+			return nil // frame_header_copy
+		}
+		r := bitio.NewReader(payload)
+		return d.frameHeaderOBU(r)
+	case obuFrame:
+		if d.seq == nil {
+			return invalidf("frame before sequence header")
+		}
+		r := bitio.NewReader(payload)
+		if err := d.frameHeaderOBU(r); err != nil {
+			return err
+		}
+		r.ByteAlign()
+		return d.tileGroupOBU(payload[r.Pos()>>3:])
+	case obuTileGroup:
+		if !d.seenFrameHeader {
+			return invalidf("tile group without frame header")
+		}
+		return d.tileGroupOBU(payload)
+	case obuTileList:
+		return ErrUnsupported
+	}
+	return nil
+}
+
+func (d *Decoder) setInvalidRef(i, hint int) {
+	d.refs[i].valid = false
+	d.refs[i].orderHint = hint
+}
+
+var traceHeader func(d *Decoder)
