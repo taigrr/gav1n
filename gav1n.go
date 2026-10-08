@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/taigrr/gav1n/internal/decoder"
+	"github.com/taigrr/gav1n/obu"
 )
 
 // Sentinel errors.
@@ -172,8 +173,25 @@ type SequenceInfo struct {
 	OperatingPoint int
 }
 
+// BitstreamFormat selects how Decoder.Decode interprets its input.
+type BitstreamFormat int
+
+const (
+	// FormatAuto detects the format from the first Decode call
+	// (obu.Detect), defaulting to low-overhead when undecidable.
+	FormatAuto BitstreamFormat = iota
+	// FormatLowOverhead is the section 5.2 format (OBUs with obu_size),
+	// as stored in IVF/MP4/WebM.
+	FormatLowOverhead
+	// FormatAnnexB is the length-delimited format of Annex B; each Decode
+	// call takes one or more whole temporal_unit(temporal_unit_size).
+	FormatAnnexB
+)
+
 // DecoderOptions configure a Decoder.
 type DecoderOptions struct {
+	// Format is the bitstream packaging of Decode input.
+	Format BitstreamFormat
 	// Threads is the number of worker goroutines (0 = GOMAXPROCS).
 	Threads int
 	// OperatingPoint selects the operating point (default 0).
@@ -188,6 +206,7 @@ type DecoderOptions struct {
 type Decoder struct {
 	mu     sync.Mutex
 	opts   DecoderOptions
+	format BitstreamFormat
 	d      *decoder.Decoder
 	queue  []decoder.Output
 	closed bool
@@ -202,22 +221,46 @@ func releaseOutputs(q []decoder.Output) {
 // NewDecoder returns a new Decoder.
 func NewDecoder(opts DecoderOptions) (*Decoder, error) {
 	return &Decoder{
-		opts: opts,
-		d:    decoder.New(decoder.Options{OperatingPoint: opts.OperatingPoint, AllLayers: opts.AllLayers, Threads: opts.Threads}),
+		opts:   opts,
+		format: opts.Format,
+		d:      decoder.New(decoder.Options{OperatingPoint: opts.OperatingPoint, AllLayers: opts.AllLayers, Threads: opts.Threads}),
 	}, nil
 }
 
-// Decode feeds one temporal unit (or any whole number of OBUs in the
-// low-overhead bitstream format).
+// Decode feeds one temporal unit (or any whole number of OBUs) in the
+// low-overhead bitstream format, or one or more whole Annex B temporal
+// units, depending on DecoderOptions.Format.
 func (d *Decoder) Decode(data []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
 		return ErrClosed
 	}
-	err := d.d.Decode(data)
-	d.queue = append(d.queue, d.d.Outputs()...)
-	return err
+	if d.format == FormatAuto && len(data) > 0 {
+		if obu.Detect(data) == obu.FormatAnnexB {
+			d.format = FormatAnnexB
+		} else {
+			d.format = FormatLowOverhead
+		}
+	}
+	if d.format != FormatAnnexB {
+		err := d.d.Decode(data)
+		d.queue = append(d.queue, d.d.Outputs()...)
+		return err
+	}
+	for len(data) > 0 {
+		tu, n, err := obu.ParseAnnexBTemporalUnit(data)
+		if err != nil {
+			return errors.Join(ErrInvalidBitstream, err)
+		}
+		data = data[n:]
+		err = d.d.Decode(tu.AppendLowOverhead(nil))
+		d.queue = append(d.queue, d.d.Outputs()...)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // NextFrame returns the next decoded frame, or ErrNeedMoreData.

@@ -15,16 +15,64 @@ import (
 
 	"github.com/taigrr/gav1n"
 	"github.com/taigrr/gav1n/ivf"
+	"github.com/taigrr/gav1n/obu"
 )
+
+type tuReader interface{ Next() ([]byte, error) }
+
+type ivfTU struct{ r *ivf.Reader }
+
+func (i ivfTU) Next() ([]byte, error) {
+	f, err := i.r.Next()
+	if err != nil {
+		return nil, err
+	}
+	return f.Data, nil
+}
+
+// openInput sniffs the container: IVF, Annex B or raw low-overhead OBUs.
+func openInput(br *bufio.Reader, format string) (tuReader, error) {
+	head, _ := br.Peek(4096)
+	if format == "auto" {
+		switch {
+		case len(head) >= 4 && string(head[:4]) == "DKIF":
+			format = "ivf"
+		case obu.Detect(head) == obu.FormatAnnexB:
+			format = "annexb"
+		case obu.Detect(head) == obu.FormatLowOverhead:
+			format = "obu"
+		default:
+			return nil, errors.New("unrecognized input format")
+		}
+	}
+	switch format {
+	case "ivf":
+		r, err := ivf.NewReader(br)
+		if err != nil {
+			return nil, err
+		}
+		return ivfTU{r}, nil
+	case "annexb":
+		return obu.NewAnnexBReader(br), nil
+	case "obu":
+		return obu.NewLowOverheadReader(br), nil
+	}
+	return nil, fmt.Errorf("unknown format %q", format)
+}
 
 func main() {
 	out := flag.String("o", "", "output file (.y4m or raw); empty = discard")
 	cpuprof := flag.String("cpuprofile", "", "write CPU profile")
 	noGrain := flag.Bool("nograin", false, "disable film grain synthesis")
 	threads := flag.Int("threads", 0, "worker threads (0 = all CPUs)")
+	annexb := flag.Bool("annexb", false, "input is an Annex B bitstream (same as -format annexb)")
+	format := flag.String("format", "auto", "input format: auto, ivf, annexb, obu (raw low-overhead)")
 	flag.Parse()
+	if *annexb {
+		*format = "annexb"
+	}
 	if flag.NArg() != 1 {
-		log.Fatal("usage: gav1ndec [-o out.y4m] input.ivf")
+		log.Fatal("usage: gav1ndec [-o out.y4m] input.{ivf,obu}")
 	}
 	if *cpuprof != "" {
 		f, err := os.Create(*cpuprof)
@@ -39,7 +87,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer in.Close()
-	r, err := ivf.NewReader(bufio.NewReaderSize(in, 1<<20))
+	r, err := openInput(bufio.NewReaderSize(in, 1<<20), *format)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -55,7 +103,7 @@ func main() {
 		defer w.Flush()
 		y4m = len(*out) > 4 && (*out)[len(*out)-4:] == ".y4m"
 	}
-	dec, _ := gav1n.NewDecoder(gav1n.DecoderOptions{DisableFilmGrain: *noGrain, Threads: *threads})
+	dec, _ := gav1n.NewDecoder(gav1n.DecoderOptions{Format: gav1n.FormatLowOverhead, DisableFilmGrain: *noGrain, Threads: *threads})
 	start := time.Now()
 	n := 0
 	headerDone := false
@@ -83,14 +131,14 @@ func main() {
 		}
 	}
 	for {
-		fr, err := r.Next()
+		tu, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
 			log.Fatal(err)
 		}
-		if err := dec.Decode(fr.Data); err != nil {
+		if err := dec.Decode(tu); err != nil {
 			log.Fatalf("frame %d: %v", n, err)
 		}
 		drain()

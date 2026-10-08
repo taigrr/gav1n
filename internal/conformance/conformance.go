@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/taigrr/gav1n/ivf"
+	"github.com/taigrr/gav1n/obu"
 )
 
 // Format describes the sample layout of reference frames.
@@ -181,6 +185,8 @@ func probeFormat(path string) (Format, error) {
 // "--annexb", "--all-layers", "--oppoint=N"). Tests may set entries.
 var ExtraArgs = map[string][]string{}
 
+var extraMu sync.Mutex
+
 var frameFileRE = regexp.MustCompile(`^f-(\d+)x(\d+)-(\d+)\.yuv$`)
 
 // Reference returns the reference decode of vector name, running aomdec and
@@ -220,7 +226,9 @@ func Reference(name string) (*Ref, error) {
 	}
 	defer os.RemoveAll(tmp)
 	args := []string{"--rawvideo", "-o", filepath.Join(tmp, "f-%wx%h-%6.yuv")}
+	extraMu.Lock()
 	args = append(args, ExtraArgs[filepath.Base(name)]...)
+	extraMu.Unlock()
 	args = append(args, src)
 	cmd := exec.Command("aomdec", args...)
 	var stderr bytes.Buffer
@@ -407,4 +415,66 @@ func Compare(t testing.TB, name string, decode func(ivfData []byte) ([][]byte, e
 	if len(frames) != len(ref.Frames) {
 		t.Fatalf("%s: got %d frames, want %d", name, len(frames), len(ref.Frames))
 	}
+}
+
+// AnnexBSuffix is appended to a vector name by AnnexBVector.
+const AnnexBSuffix = ".annexb.obu"
+
+// AnnexBVector converts the IVF vector name to an Annex B bitstream cached
+// under testdata/ref/annexb/ and returns its name (usable with Reference
+// and Compare). Its aomdec reference is produced with --annexb.
+func AnnexBVector(name string) (string, error) {
+	src, err := VectorPath(name)
+	if err != nil {
+		return "", err
+	}
+	root, err := RepoRoot()
+	if err != nil {
+		return "", err
+	}
+	base := filepath.Base(name) + AnnexBSuffix
+	dst := filepath.Join(root, "testdata", "ref", "annexb", base)
+	extraMu.Lock()
+	ExtraArgs[base] = []string{"--annexb"}
+	extraMu.Unlock()
+	if _, err := os.Stat(dst); err == nil {
+		return dst, nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return "", err
+	}
+	r, err := ivf.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	var out []byte
+	for {
+		f, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if out, err = obu.AppendAnnexBTemporalUnit(out, f.Data); err != nil {
+			return "", err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), base+".tmp-")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	return dst, os.Rename(tmp.Name(), dst)
 }

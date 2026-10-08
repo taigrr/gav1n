@@ -73,8 +73,12 @@ func TestReferenceAll(t *testing.T) {
 					t.Fatalf("md5 file has %d frames, ref %d", len(lines), len(ref.Frames))
 				}
 				for i, l := range lines {
-					if f := strings.Fields(l); len(f) > 0 && f[0] != ref.Frames[i].MD5 {
-						t.Fatalf("frame %d md5 %s, want %s", i, ref.Frames[i].MD5, f[0])
+					got := ref.Frames[i].MD5
+					if ref.Format.Mono {
+						got = monoI420MD5(t, ref.Format, ref.Frames[i])
+					}
+					if f := strings.Fields(l); len(f) > 0 && f[0] != got {
+						t.Fatalf("frame %d md5 %s, want %s", i, got, f[0])
 					}
 				}
 			}
@@ -96,4 +100,24 @@ func TestReferenceAll(t *testing.T) {
 			})
 		})
 	}
+}
+
+// monoI420MD5 hashes a monochrome reference frame as aomdec's md5 does:
+// I420 with neutral chroma planes.
+func monoI420MD5(t *testing.T, f Format, rf RefFrame) string {
+	d, err := rf.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := ((rf.Width + 1) / 2) * ((rf.Height + 1) / 2) * 2
+	mid := 1 << (f.BitDepth - 1)
+	for range n {
+		if f.BitDepth > 8 {
+			d = append(d, byte(mid), byte(mid>>8))
+		} else {
+			d = append(d, byte(mid))
+		}
+	}
+	sum := md5.Sum(d)
+	return hex.EncodeToString(sum[:])
 }
