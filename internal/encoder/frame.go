@@ -1,6 +1,7 @@
 package encoder
 
 import (
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"github.com/taigrr/gav1n/internal/dsp/ipred"
 	"github.com/taigrr/gav1n/internal/pixel"
 	"github.com/taigrr/gav1n/internal/spec"
@@ -98,6 +99,8 @@ type frameEnc[P pixel.Pixel] struct {
 	activeRefs []int
 	endCDF     CDFContext
 	refPool    []*refPic[P]
+	workers    []*frameEnc[P]
+	threads    int
 }
 
 func (fe *frameEnc[P]) bd(plane, y, x int) *bool {
@@ -388,18 +391,7 @@ func (fe *frameEnc[P]) sseClip(plane, x, y, w, h int, rec []P, recStride int) in
 		return 0
 	}
 	s := &fe.src[plane]
-	var sum int64
-	for i := 0; i < h; i++ {
-		a := s.pix[(y+i)*s.stride+x : (y+i)*s.stride+x+w]
-		b := rec[i*recStride : i*recStride+w]
-		var rs int64
-		for j := range a {
-			d := int64(a[j]) - int64(b[j])
-			rs += d * d
-		}
-		sum += rs
-	}
-	return sum
+	return encdsp.SSE(s.pix[y*s.stride+x:], s.stride, rec, recStride, w, h)
 }
 
 func copyBlock[P pixel.Pixel](dst []P, dstStride int, src []P, srcStride, w, h int) {

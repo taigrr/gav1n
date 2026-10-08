@@ -376,3 +376,119 @@ func TestInterBasic(t *testing.T) {
 		})
 	}
 }
+
+func runGopCase(t *testing.T, w, h, bd, subX, subY int, q, speed, frames, gop, keyInt int) {
+	base := synthPicture(w, h, bd, subX, subY, false, uint64(w*3+h))
+	enc, err := New(Config{Width: w, Height: h, BitDepth: bd, SubX: subX, SubY: subY, Speed: speed, QIndex: q,
+		GopSize: gop, KeyInt: keyInt, KeepRecon: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tus [][]byte
+	total := 0
+	for i := 0; i < frames; i++ {
+		tp := shiftedPicture(base, 2*i, i)
+		pks, err := enc.Encode(&tp.pic, int64(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pk := range pks {
+			tus = append(tus, pk.Data)
+			total += len(pk.Data)
+		}
+	}
+	pks, err := enc.Flush()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pk := range pks {
+		tus = append(tus, pk.Data)
+		total += len(pk.Data)
+	}
+	if len(tus) != frames {
+		t.Fatalf("got %d packets, want %d", len(tus), frames)
+	}
+	recons := enc.ReconFrames()
+	dec := decodeOurs(t, tus)
+	if len(dec) != frames {
+		t.Fatalf("decoded %d frames, want %d", len(dec), frames)
+	}
+	var raw bytes.Buffer
+	for i := range dec {
+		for p := 0; p < 3; p++ {
+			_, pw, ph := enc.Recon(p)
+			comparePlane(t, fmt.Sprintf("frame %d", i), recons[i][p], pw, ph, dec[i], p)
+			for _, v := range recons[i][p] {
+				raw.WriteByte(byte(v))
+				if bd > 8 {
+					raw.WriteByte(byte(v >> 8))
+				}
+			}
+		}
+	}
+	t.Logf("%dx%d q%d s%d gop%d frames %d: %d bytes", w, h, q, speed, gop, frames, total)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.ivf")
+	writeIVF(t, path, w, h, tus)
+	checkExternal(t, path, raw.Bytes(), false)
+}
+
+func TestGop(t *testing.T) {
+	cases := []struct{ w, h, bd, sx, sy, q, speed, n, gop, key int }{
+		{64, 64, 8, 1, 1, 100, 8, 9, 4, 0},
+		{96, 72, 8, 1, 1, 80, 6, 17, 8, 0},
+		{77, 53, 10, 1, 1, 120, 8, 12, 16, 0},
+		{48, 40, 8, 0, 0, 120, 8, 10, 4, 6},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%dx%d_gop%d_n%d", c.w, c.h, c.gop, c.n), func(t *testing.T) {
+			runGopCase(t, c.w, c.h, c.bd, c.sx, c.sy, c.q, c.speed, c.n, c.gop, c.key)
+		})
+	}
+}
+
+func TestTilesThreads(t *testing.T) {
+	w, h := 200, 150
+	base := synthPicture(w, h, 8, 1, 1, false, 5)
+	for _, threads := range []int{1, 4} {
+		enc, err := New(Config{Width: w, Height: h, BitDepth: 8, SubX: 1, SubY: 1, Speed: 8, QIndex: 100,
+			GopSize: 4, KeepRecon: true, TileColsLog2: 1, TileRowsLog2: 1, Threads: threads})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tus [][]byte
+		for i := 0; i < 5; i++ {
+			tp := shiftedPicture(base, i, i)
+			pks, err := enc.Encode(&tp.pic, int64(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pk := range pks {
+				tus = append(tus, pk.Data)
+			}
+		}
+		pks, _ := enc.Flush()
+		for _, pk := range pks {
+			tus = append(tus, pk.Data)
+		}
+		recons := enc.ReconFrames()
+		dec := decodeOurs(t, tus)
+		if len(dec) != 5 {
+			t.Fatalf("decoded %d", len(dec))
+		}
+		var raw bytes.Buffer
+		for i := range dec {
+			for p := 0; p < 3; p++ {
+				_, pw, ph := enc.Recon(p)
+				comparePlane(t, fmt.Sprintf("threads %d frame %d", threads, i), recons[i][p], pw, ph, dec[i], p)
+				for _, v := range recons[i][p] {
+					raw.WriteByte(byte(v))
+				}
+			}
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "out.ivf")
+		writeIVF(t, path, w, h, tus)
+		checkExternal(t, path, raw.Bytes(), false)
+	}
+}

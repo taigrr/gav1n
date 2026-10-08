@@ -5,18 +5,18 @@ import "github.com/taigrr/gav1n/internal/pixel"
 // snapshot saves the encoder state of a block region so that RD candidates
 // can be evaluated and rolled back.
 type snapshot[P pixel.Pixel] struct {
-	pix    [3][]P
-	geo    [3][4]int // x, y, w, h per plane
-	ctx    [3][4][]uint8
-	bd     [3][bdStride * bdStride]bool
-	mi     []miInfo
-	miGeo  [4]int
-	planes int // bitmask
+	pix                    [3][]P
+	geo                    [3][4]int // x, y, w, h per plane
+	ctx                    [3][4][]uint8
+	bd                     [3][bdStride * bdStride]bool
+	mi                     []miInfo
+	miGeo                  [4]int
+	planes                 int // bitmask
 	nBlocks, nTxbs, nCoefs int
-	tail   bool
-	blocks []blockInfo
-	txbs   []txbInfo
-	coefs  []int32
+	tail                   bool
+	blocks                 []blockInfo
+	txbs                   []txbInfo
+	coefs                  []int32
 }
 
 func (fe *frameEnc[P]) planeRegion(plane, r, c, bsize int) (x, y, w, h int) {

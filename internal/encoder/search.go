@@ -13,25 +13,26 @@ import (
 
 // speedCfg selects the search effort.
 type speedCfg struct {
-	minBsize      int  // smallest square block size searched
-	maxBsize      int  // largest block size coded with PARTITION_NONE
-	rect          bool // HORZ/VERT partitions
-	txTypes       int  // 0: DCT only, 1: reduced set, 2: all
-	txDepth       int  // max tx split depth searched
-	angles        bool // angle delta search
-	cfl           bool
-	filterIntra   bool
-	lumaModes     []int
-	uvModes       []int
-	modePrune     int // keep this many luma modes after a SATD pre-pass (0 = all)
-	rdoq          bool
-	noLoopFilter  bool
-	cdefSpeed     int
-	meRange       int
-	subpelSteps   int
-	interTxSplit  int
+	minBsize        int  // smallest square block size searched
+	maxBsize        int  // largest block size coded with PARTITION_NONE
+	rect            bool // HORZ/VERT partitions
+	txTypes         int  // 0: DCT only, 1: reduced set, 2: all
+	txDepth         int  // max tx split depth searched
+	angles          bool // angle delta search
+	cfl             bool
+	filterIntra     bool
+	lumaModes       []int
+	uvModes         []int
+	modePrune       int // keep this many luma modes after a SATD pre-pass (0 = all)
+	rdoq            bool
+	noLoopFilter    bool
+	cdefSpeed       int
+	meRange         int
+	subpelSteps     int
+	interTxSplit    int
 	skipIntraIfSkip bool
-	skipDupNew    bool
+	skipDupNew      bool
+	compound        bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -39,21 +40,22 @@ var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spe
 
 func speedPreset(speed int) *speedCfg {
 	s := &speedCfg{
-		minBsize:    spec.BLOCK_4X4,
-		maxBsize:    spec.BLOCK_64X64,
-		rect:        true,
-		txTypes:     2,
-		txDepth:     2,
-		angles:      true,
-		cfl:         true,
-		filterIntra: true,
-		lumaModes:   allYModes,
-		uvModes:     append(append([]int(nil), allYModes...), spec.UV_CFL_PRED),
-		rdoq:        true,
-		cdefSpeed:   speed,
-		meRange:     16,
-		subpelSteps: 3,
+		minBsize:     spec.BLOCK_4X4,
+		maxBsize:     spec.BLOCK_64X64,
+		rect:         true,
+		txTypes:      2,
+		txDepth:      2,
+		angles:       true,
+		cfl:          true,
+		filterIntra:  true,
+		lumaModes:    allYModes,
+		uvModes:      append(append([]int(nil), allYModes...), spec.UV_CFL_PRED),
+		rdoq:         true,
+		cdefSpeed:    speed,
+		meRange:      16,
+		subpelSteps:  3,
 		interTxSplit: 1,
+		compound:     true,
 	}
 	if speed >= 6 {
 		s.meRange = 8

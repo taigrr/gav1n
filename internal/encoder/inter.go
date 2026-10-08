@@ -1,6 +1,7 @@
 package encoder
 
 import (
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"math"
 
 	"github.com/taigrr/gav1n/internal/dsp/mc"
@@ -133,21 +134,7 @@ func (fe *frameEnc[P]) sadPadded(rp *refPic[P], x, y, w, h, dx, dy int) int64 {
 	pr := &rp.padY
 	ox := x + dx + meBorder
 	oy := y + dy + meBorder
-	var sum int64
-	for i := 0; i < h; i++ {
-		a := s.pix[(y+i)*s.stride+x : (y+i)*s.stride+x+w]
-		b := pr.pix[(oy+i)*pr.stride+ox : (oy+i)*pr.stride+ox+w]
-		var rs int32
-		for j := range a {
-			d := int32(a[j]) - int32(b[j])
-			if d < 0 {
-				d = -d
-			}
-			rs += d
-		}
-		sum += int64(rs)
-	}
-	return sum
+	return encdsp.SAD(s.pix[y*s.stride+x:], s.stride, pr.pix[oy*pr.stride+ox:], pr.stride, w, h)
 }
 
 // mvRate estimates the rate of coding mv against pred (1/512 bit units).
@@ -300,7 +287,27 @@ func (fe *frameEnc[P]) setupRefs(fp *frameParams, frameCDF *CDFContext) {
 			m.refFrameSignBias[ref] = 1
 		}
 	}
-	fe.activeRefs = append(fe.activeRefs, spec.LAST_FRAME)
+	fe.activeRefs = append(fe.activeRefs, fp.activeRefs...)
+	if fp.useRefMvs {
+		m.useRefFrameMvs = true
+		var sm [spec.REFS_PER_FRAME]*savedMotion
+		for i := 0; i < spec.REFS_PER_FRAME; i++ {
+			sm[i] = fe.refs[fp.refFrameIdx[i]].motion
+		}
+		m.motionFieldEstimation(sm)
+	}
+}
+
+func (fe *frameEnc[P]) slotPlane(slot, p int) []uint16 {
+	pb := &fe.refs[slot].planes[p]
+	w, h := fe.visW[p], fe.visH[p]
+	out := make([]uint16, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			out[y*w+x] = uint16(pb.pix[y*pb.stride+x])
+		}
+	}
+	return out
 }
 
 // updateRefs stores the reconstructed frame into the refreshed slots.
@@ -315,6 +322,11 @@ func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
 			fe.makeRef(shared)
 			shared.orderHint = fp.orderHint
 			shared.frameType = fp.frameType
+			if fp.frameIsIntra {
+				fe.mvp = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols,
+					orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
+			}
+			shared.motion = fe.mvp.storeMotion(fp.frameType)
 			if fp.disableEndUpd || fp.disableCDFUpd {
 				shared.cdf = *frameCDF
 			} else {

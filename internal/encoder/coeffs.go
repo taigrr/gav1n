@@ -108,13 +108,13 @@ func getTxClass(txType int) int {
 
 // txbInfo describes one coded transform block.
 type txbInfo struct {
-	plane    int
-	x4, y4   int // position in 4x4 units of the plane
-	txSz     int
-	txType   int
-	eob      int
-	coefOff  int // offset of signed levels (pos layout) in the coefficient pool
-	coefLen  int
+	plane   int
+	x4, y4  int // position in 4x4 units of the plane
+	txSz    int
+	txType  int
+	eob     int
+	coefOff int // offset of signed levels (pos layout) in the coefficient pool
+	coefLen int
 }
 
 // blockCtx carries the block level variables the coefficient coder needs.
@@ -132,6 +132,10 @@ type blockCtx struct {
 
 // writeCoeffs codes one transform block (spec coeffs()) and updates the
 // contexts. levels holds signed quantized values at pos = row*tw + col.
+// slowCoeffCost forces the generic (writing) path in counting mode; tests
+// use it to check coeffCost against it.
+var slowCoeffCost bool
+
 func writeCoeffs(s *sink, cdf *CDFContext, cc *coefCtx, b *blockCtx, maxX4, maxY4 int,
 	plane, x4, y4, txSz, txType, eob int, levels []int32, scratch *[1024]uint8) {
 	w4 := int(spec.Tx_Width[txSz]) >> 2
@@ -151,179 +155,189 @@ func writeCoeffs(s *sink, cdf *CDFContext, cc *coefCtx, b *blockCtx, maxX4, maxY
 		if plane == 0 {
 			writeTxType(s, cdf, b, txSz, txType)
 		}
-		scan := scanFor(txSz, txType)
-		txClass := getTxClass(txType)
-		eobMultisize := min(int(spec.Tx_Width_Log2[txSz]), 5) + min(int(spec.Tx_Height_Log2[txSz]), 5) - 4
-		ectx := b2i(txClass != spec.TX_CLASS_2D)
-		eobPt := 1
-		if eob >= 2 {
-			eobPt = bits.Len(uint(eob-1)) + 1
+		if s.counting && !slowCoeffCost {
+			dcCdf := cdf.DcSign[ptype][dcSignCtx(aDc, lDc, x4, y4, w4, h4, maxX4, maxY4)][:]
+			var c int
+			c, culLevel, dcCategory = coeffCost(cdf, ptype, txSzCtx, txSz, txType, eob, levels, dcCdf)
+			s.cost += c
+			goto contexts
 		}
-		sym := eobPt - 1
-		switch eobMultisize {
-		case 0:
-			s.symbol(sym, cdf.EobPt16[ptype][ectx][:])
-		case 1:
-			s.symbol(sym, cdf.EobPt32[ptype][ectx][:])
-		case 2:
-			s.symbol(sym, cdf.EobPt64[ptype][ectx][:])
-		case 3:
-			s.symbol(sym, cdf.EobPt128[ptype][ectx][:])
-		case 4:
-			s.symbol(sym, cdf.EobPt256[ptype][ectx][:])
-		case 5:
-			s.symbol(sym, cdf.EobPt512[ptype][:])
-		default:
-			s.symbol(sym, cdf.EobPt1024[ptype][:])
-		}
-		if eobPt >= 3 {
-			rem := eob - ((1 << uint(eobPt-2)) + 1)
-			shift := eobPt - 3
-			s.symbol((rem>>uint(shift))&1, cdf.EobExtra[txSzCtx][ptype][eobPt-3][:])
-			for i := shift - 1; i >= 0; i-- {
-				s.literal((rem>>uint(i))&1, 1)
+		{
+			scan := scanFor(txSz, txType)
+			txClass := getTxClass(txType)
+			eobMultisize := min(int(spec.Tx_Width_Log2[txSz]), 5) + min(int(spec.Tx_Height_Log2[txSz]), 5) - 4
+			ectx := b2i(txClass != spec.TX_CLASS_2D)
+			eobPt := 1
+			if eob >= 2 {
+				eobPt = bits.Len(uint(eob-1)) + 1
 			}
-		}
+			sym := eobPt - 1
+			switch eobMultisize {
+			case 0:
+				s.symbol(sym, cdf.EobPt16[ptype][ectx][:])
+			case 1:
+				s.symbol(sym, cdf.EobPt32[ptype][ectx][:])
+			case 2:
+				s.symbol(sym, cdf.EobPt64[ptype][ectx][:])
+			case 3:
+				s.symbol(sym, cdf.EobPt128[ptype][ectx][:])
+			case 4:
+				s.symbol(sym, cdf.EobPt256[ptype][ectx][:])
+			case 5:
+				s.symbol(sym, cdf.EobPt512[ptype][:])
+			default:
+				s.symbol(sym, cdf.EobPt1024[ptype][:])
+			}
+			if eobPt >= 3 {
+				rem := eob - ((1 << uint(eobPt-2)) + 1)
+				shift := eobPt - 3
+				s.symbol((rem>>uint(shift))&1, cdf.EobExtra[txSzCtx][ptype][eobPt-3][:])
+				for i := shift - 1; i >= 0; i-- {
+					s.literal((rem>>uint(i))&1, 1)
+				}
+			}
 
-		adjTxSz := int(spec.Adjusted_Tx_Size[txSz])
-		bwl := int(spec.Tx_Width_Log2[adjTxSz])
-		width := 1 << uint(bwl)
-		height := int(spec.Tx_Height[adjTxSz])
-		quant := scratch[:width*height]
-		clear(quant)
-		brCtxSz := min(txSzCtx, spec.TX_32X32)
-		for ci := eob - 1; ci >= 0; ci-- {
-			pos := int(scan[ci])
-			row := pos >> uint(bwl)
-			col := pos - (row << uint(bwl))
-			level := int(levels[pos])
-			if level < 0 {
-				level = -level
-			}
-			if ci == eob-1 {
-				var cctx int
-				switch {
-				case ci == 0:
-					cctx = 0
-				case ci <= (height<<uint(bwl))/8:
-					cctx = 1
-				case ci <= (height<<uint(bwl))/4:
-					cctx = 2
-				default:
-					cctx = 3
+			adjTxSz := int(spec.Adjusted_Tx_Size[txSz])
+			bwl := int(spec.Tx_Width_Log2[adjTxSz])
+			width := 1 << uint(bwl)
+			height := int(spec.Tx_Height[adjTxSz])
+			quant := scratch[:width*height]
+			clear(quant)
+			brCtxSz := min(txSzCtx, spec.TX_32X32)
+			for ci := eob - 1; ci >= 0; ci-- {
+				pos := int(scan[ci])
+				row := pos >> uint(bwl)
+				col := pos - (row << uint(bwl))
+				level := int(levels[pos])
+				if level < 0 {
+					level = -level
 				}
-				s.symbol(min(level, 3)-1, cdf.CoeffBaseEob[txSzCtx][ptype][cctx][:])
-			} else {
-				mag := 0
-				for idx := 0; idx < spec.SIG_REF_DIFF_OFFSET_NUM; idx++ {
-					rr := row + int(spec.Sig_Ref_Diff_Offset[txClass][idx][0])
-					cc := col + int(spec.Sig_Ref_Diff_Offset[txClass][idx][1])
-					if rr < height && cc < width {
-						mag += min(int(quant[(rr<<uint(bwl))+cc]), 3)
-					}
-				}
-				cctx := min((mag+1)>>1, 4)
-				if txClass == spec.TX_CLASS_2D {
-					if row == 0 && col == 0 {
+				if ci == eob-1 {
+					var cctx int
+					switch {
+					case ci == 0:
 						cctx = 0
-					} else {
-						cctx += int(spec.Coeff_Base_Ctx_Offset[txSz][min(row, 4)][min(col, 4)])
+					case ci <= (height<<uint(bwl))/8:
+						cctx = 1
+					case ci <= (height<<uint(bwl))/4:
+						cctx = 2
+					default:
+						cctx = 3
 					}
+					s.symbol(min(level, 3)-1, cdf.CoeffBaseEob[txSzCtx][ptype][cctx][:])
 				} else {
-					idx := col
-					if txClass == spec.TX_CLASS_VERT {
-						idx = row
+					mag := 0
+					for idx := 0; idx < spec.SIG_REF_DIFF_OFFSET_NUM; idx++ {
+						rr := row + int(spec.Sig_Ref_Diff_Offset[txClass][idx][0])
+						cc := col + int(spec.Sig_Ref_Diff_Offset[txClass][idx][1])
+						if rr < height && cc < width {
+							mag += min(int(quant[(rr<<uint(bwl))+cc]), 3)
+						}
 					}
-					cctx += int(spec.Coeff_Base_Pos_Ctx_Offset[min(idx, 2)])
+					cctx := min((mag+1)>>1, 4)
+					if txClass == spec.TX_CLASS_2D {
+						if row == 0 && col == 0 {
+							cctx = 0
+						} else {
+							cctx += int(spec.Coeff_Base_Ctx_Offset[txSz][min(row, 4)][min(col, 4)])
+						}
+					} else {
+						idx := col
+						if txClass == spec.TX_CLASS_VERT {
+							idx = row
+						}
+						cctx += int(spec.Coeff_Base_Pos_Ctx_Offset[min(idx, 2)])
+					}
+					s.symbol(min(level, 3), cdf.CoeffBase[txSzCtx][ptype][cctx][:])
 				}
-				s.symbol(min(level, 3), cdf.CoeffBase[txSzCtx][ptype][cctx][:])
+				if level > spec.NUM_BASE_LEVELS {
+					mag := 0
+					for idx := 0; idx < 3; idx++ {
+						rr := row + int(spec.Mag_Ref_Offset_With_Tx_Class[txClass][idx][0])
+						cc := col + int(spec.Mag_Ref_Offset_With_Tx_Class[txClass][idx][1])
+						if rr < height && cc < width {
+							mag += min(int(quant[rr*width+cc]), spec.COEFF_BASE_RANGE+spec.NUM_BASE_LEVELS+1)
+						}
+					}
+					mag = min((mag+1)>>1, 6)
+					var bctx int
+					switch {
+					case pos == 0:
+						bctx = mag
+					case txClass == 0:
+						if row < 2 && col < 2 {
+							bctx = mag + 7
+						} else {
+							bctx = mag + 14
+						}
+					case txClass == 1:
+						if col == 0 {
+							bctx = mag + 7
+						} else {
+							bctx = mag + 14
+						}
+					default:
+						if row == 0 {
+							bctx = mag + 7
+						} else {
+							bctx = mag + 14
+						}
+					}
+					cdfBr := cdf.CoeffBr[brCtxSz][ptype][bctx][:]
+					rem := level - spec.NUM_BASE_LEVELS - 1
+					for idx := 0; idx < spec.COEFF_BASE_RANGE/(spec.BR_CDF_SIZE-1); idx++ {
+						br := min(rem, spec.BR_CDF_SIZE-1)
+						s.symbol(br, cdfBr)
+						rem -= br
+						if br < spec.BR_CDF_SIZE-1 {
+							break
+						}
+					}
+				}
+				quant[pos] = uint8(min(level, 15))
 			}
-			if level > spec.NUM_BASE_LEVELS {
-				mag := 0
-				for idx := 0; idx < 3; idx++ {
-					rr := row + int(spec.Mag_Ref_Offset_With_Tx_Class[txClass][idx][0])
-					cc := col + int(spec.Mag_Ref_Offset_With_Tx_Class[txClass][idx][1])
-					if rr < height && cc < width {
-						mag += min(int(quant[rr*width+cc]), spec.COEFF_BASE_RANGE+spec.NUM_BASE_LEVELS+1)
-					}
-				}
-				mag = min((mag+1)>>1, 6)
-				var bctx int
-				switch {
-				case pos == 0:
-					bctx = mag
-				case txClass == 0:
-					if row < 2 && col < 2 {
-						bctx = mag + 7
-					} else {
-						bctx = mag + 14
-					}
-				case txClass == 1:
-					if col == 0 {
-						bctx = mag + 7
-					} else {
-						bctx = mag + 14
-					}
-				default:
-					if row == 0 {
-						bctx = mag + 7
-					} else {
-						bctx = mag + 14
-					}
-				}
-				cdfBr := cdf.CoeffBr[brCtxSz][ptype][bctx][:]
-				rem := level - spec.NUM_BASE_LEVELS - 1
-				for idx := 0; idx < spec.COEFF_BASE_RANGE/(spec.BR_CDF_SIZE-1); idx++ {
-					br := min(rem, spec.BR_CDF_SIZE-1)
-					s.symbol(br, cdfBr)
-					rem -= br
-					if br < spec.BR_CDF_SIZE-1 {
-						break
-					}
-				}
-			}
-			quant[pos] = uint8(min(level, 15))
-		}
 
-		maxBr := spec.NUM_BASE_LEVELS + spec.COEFF_BASE_RANGE
-		for ci := 0; ci < eob; ci++ {
-			pos := int(scan[ci])
-			v := int(levels[pos])
-			if v == 0 {
-				continue
-			}
-			sign := 0
-			if v < 0 {
-				sign = 1
-				v = -v
-			}
-			if ci == 0 {
-				s.symbol(sign, cdf.DcSign[ptype][dcSignCtx(aDc, lDc, x4, y4, w4, h4, maxX4, maxY4)][:])
-			} else {
-				s.literal(sign, 1)
-			}
-			if v > maxBr {
-				x := v - maxBr
-				n := bits.Len(uint(x))
-				if s.counting {
-					s.cost += (2*n - 1) * costOne
+			maxBr := spec.NUM_BASE_LEVELS + spec.COEFF_BASE_RANGE
+			for ci := 0; ci < eob; ci++ {
+				pos := int(scan[ci])
+				v := int(levels[pos])
+				if v == 0 {
+					continue
+				}
+				sign := 0
+				if v < 0 {
+					sign = 1
+					v = -v
+				}
+				if ci == 0 {
+					s.symbol(sign, cdf.DcSign[ptype][dcSignCtx(aDc, lDc, x4, y4, w4, h4, maxX4, maxY4)][:])
 				} else {
-					for i := 0; i < n-1; i++ {
-						s.literal(0, 1)
-					}
-					s.literal(1, 1)
-					for i := n - 2; i >= 0; i-- {
-						s.literal((x>>uint(i))&1, 1)
+					s.literal(sign, 1)
+				}
+				if v > maxBr {
+					x := v - maxBr
+					n := bits.Len(uint(x))
+					if s.counting {
+						s.cost += (2*n - 1) * costOne
+					} else {
+						for i := 0; i < n-1; i++ {
+							s.literal(0, 1)
+						}
+						s.literal(1, 1)
+						for i := n - 2; i >= 0; i-- {
+							s.literal((x>>uint(i))&1, 1)
+						}
 					}
 				}
+				if pos == 0 {
+					dcCategory = 2 - sign
+				}
+				culLevel += v
 			}
-			if pos == 0 {
-				dcCategory = 2 - sign
-			}
-			culLevel += v
+			culLevel = min(63, culLevel)
 		}
-		culLevel = min(63, culLevel)
 	}
+contexts:
 	for i := 0; i < w4; i++ {
 		aLev[x4+i] = uint8(culLevel)
 		aDc[x4+i] = uint8(dcCategory)

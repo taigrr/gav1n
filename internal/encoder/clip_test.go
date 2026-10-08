@@ -45,7 +45,8 @@ func TestClip(t *testing.T) {
 	if h.BitDepth != 8 || h.Chroma != y4m.C420 {
 		t.Skip("only 8-bit 420 here")
 	}
-	enc, err := New(Config{Width: h.Width, Height: h.Height, BitDepth: 8, SubX: 1, SubY: 1, Speed: speed, QIndex: q, KeyInt: envInt("GAV1N_KEYINT", 0)})
+	enc, err := New(Config{Width: h.Width, Height: h.Height, BitDepth: 8, SubX: 1, SubY: 1, Speed: speed, QIndex: q,
+		KeyInt: envInt("GAV1N_KEYINT", 0), GopSize: envInt("GAV1N_GOP", 0), KeepRecon: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +57,14 @@ func TestClip(t *testing.T) {
 	total := 0
 	start := time.Now()
 	var buf []byte
+	var srcs [][3][]byte
+	addPk := func(pks []Packet) {
+		for _, pk := range pks {
+			tus = append(tus, pk.Data)
+			total += len(pk.Data)
+		}
+	}
+	cw, _ := h.ChromaSize()
 	for i := 0; i < nFrames; i++ {
 		buf, err = r.ReadFrame(buf)
 		if err == io.EOF {
@@ -65,23 +74,26 @@ func TestClip(t *testing.T) {
 			t.Fatal(err)
 		}
 		pl := h.Planes(buf)
-		cw, _ := h.ChromaSize()
+		srcs = append(srcs, [3][]byte{append([]byte(nil), pl[0]...), append([]byte(nil), pl[1]...), append([]byte(nil), pl[2]...)})
 		pic := Picture{Pix8: pl, Stride: [3]int{h.Width, cw, cw}}
-		tu, err := enc.EncodeFrame(&pic)
+		pks, err := enc.Encode(&pic, int64(i))
 		if err != nil {
 			t.Fatal(err)
 		}
-		tus = append(tus, tu)
-		total += len(tu)
+		addPk(pks)
+	}
+	pks, err := enc.Flush()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addPk(pks)
+	for i, rf := range enc.ReconFrames() {
 		for p := 0; p < 3; p++ {
-			rec, w, hh := enc.Recon(p)
-			for y := 0; y < hh; y++ {
-				for x := 0; x < w; x++ {
-					d := float64(pl[p][y*pic.Stride[p]+x]) - float64(rec[y*w+x])
-					totSSE += d * d
-					totN++
-					rawRec.WriteByte(byte(rec[y*w+x]))
-				}
+			for k, v := range rf[p] {
+				d := float64(srcs[i][p][k]) - float64(v)
+				totSSE += d * d
+				totN++
+				rawRec.WriteByte(byte(v))
 			}
 		}
 	}

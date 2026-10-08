@@ -52,7 +52,7 @@ type blockInfo struct {
 	compoundType int
 	compoundIdx  int
 	compGroupIdx int
-	txSplit      int // uniform var-tx split depth for inter blocks
+	txSplit      int      // uniform var-tx split depth for inter blocks
 	stack        *mvStack // MV prediction state seen by the decoder for this block
 }
 
@@ -124,11 +124,11 @@ func writePartition(s *sink, c *CDFContext, bSize, ctx int, hasRows, hasCols boo
 
 // modeGrid gives neighbour access to the mode info grid.
 type modeGrid struct {
-	mi                   []miInfo
-	stride               int
-	miRows, miCols       int
-	tileRow0, tileRow1   int
-	tileCol0, tileCol1   int
+	mi                 []miInfo
+	stride             int
+	miRows, miCols     int
+	tileRow0, tileRow1 int
+	tileCol0, tileCol1 int
 }
 
 func (g *modeGrid) at(r, c int) *miInfo { return &g.mi[r*g.stride+c] }

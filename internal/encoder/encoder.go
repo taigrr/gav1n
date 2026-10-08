@@ -2,8 +2,10 @@
 package encoder
 
 import (
+	"os"
 	"errors"
 	"fmt"
+	"runtime"
 
 	"github.com/taigrr/gav1n/internal/bitio"
 	"github.com/taigrr/gav1n/internal/entropy"
@@ -19,9 +21,9 @@ type Config struct {
 	Mono          bool
 	Speed         int
 	// QIndex is the base quantizer index (0..255) used for constant-q.
-	QIndex     int
-	KeyInt     int
-	ColorRange int
+	QIndex                     int
+	KeyInt                     int
+	ColorRange                 int
 	TileColsLog2, TileRowsLog2 int
 	// RateControl selects the rate control mode (RCCQP, RCCRF, RCVBR, RCCBR).
 	RateControl int
@@ -32,9 +34,14 @@ type Config struct {
 	// Threads bounds worker goroutines (0 = GOMAXPROCS).
 	Threads int
 	// Color description (written when ColorDescribed).
-	ColorDescribed               bool
-	Primaries, Transfer, Matrix  int
-	ChromaSamplePosition         int
+	// GopSize is the mini-GOP length for hierarchical (altref) coding;
+	// 0 or 1 selects low-delay coding.
+	GopSize int
+	// KeepRecon records the reconstruction of every shown frame (tests).
+	KeepRecon                   bool
+	ColorDescribed              bool
+	Primaries, Transfer, Matrix int
+	ChromaSamplePosition        int
 }
 
 // Rate control modes.
@@ -68,11 +75,16 @@ type Encoder struct {
 	seq      seqParams
 	core     frameCore
 	frameNum int
+
+	gop gopState
+	rcQ func(key bool, layer int) int
+	rc  *rateControl
 }
 
 type frameCore interface {
 	encode(pic *Picture, fp *frameParams) ([]byte, error)
 	reconPlane(p int) ([]uint16, int, int)
+	slotPlane(slot, p int) []uint16
 }
 
 // New returns an encoder for cfg.
@@ -87,6 +99,24 @@ func New(cfg Config) (*Encoder, error) {
 	}
 	if cfg.QIndex < 0 || cfg.QIndex > 255 {
 		return nil, fmt.Errorf("%w: qindex %d", ErrConfig, cfg.QIndex)
+	}
+	if cfg.Threads != 1 && cfg.TileColsLog2 == 0 && cfg.TileRowsLog2 == 0 {
+		th := cfg.Threads
+		if th <= 0 {
+			th = runtime.GOMAXPROCS(0)
+		}
+		sbCols := (cfg.Width + 63) / 64
+		sbRows := (cfg.Height + 63) / 64
+		for (1 << uint(cfg.TileColsLog2+cfg.TileRowsLog2+1)) <= th {
+			switch {
+			case sbCols>>uint(cfg.TileColsLog2+1) >= 4:
+				cfg.TileColsLog2++
+			case sbRows>>uint(cfg.TileRowsLog2+1) >= 4:
+				cfg.TileRowsLog2++
+			default:
+				th = 0
+			}
+		}
 	}
 	e := &Encoder{cfg: cfg}
 	s := &e.seq
@@ -117,12 +147,17 @@ func New(cfg Config) (*Encoder, error) {
 	s.levelIdx = 31
 	s.filterIntra = true
 	s.intraEdge = true
+	s.cdef = true
 	s.orderHint = true
+	s.refFrameMvs = true
 	s.orderHintBits = 7
 	s.colorRange = cfg.ColorRange
 	s.colorDescribed = cfg.ColorDescribed
 	s.primaries, s.transfer, s.matrix = cfg.Primaries, cfg.Transfer, cfg.Matrix
 	s.samplePos = cfg.ChromaSamplePosition
+	if cfg.RateControl != RCCQP || os.Getenv("GAV1N_RC") != "" {
+		e.rc = newRateControl(&e.cfg)
+	}
 	if cfg.BitDepth == 8 {
 		e.core = newCore[uint8](e)
 	} else {
@@ -135,63 +170,6 @@ func New(cfg Config) (*Encoder, error) {
 func (e *Encoder) SequenceHeader() []byte {
 	return writeOBU(nil, obuSequenceHeader, e.seq.write())
 }
-
-// EncodeFrame encodes one picture and returns a temporal unit.
-func (e *Encoder) EncodeFrame(pic *Picture) ([]byte, error) {
-	key := e.frameNum == 0 || (e.cfg.KeyInt > 0 && e.frameNum%e.cfg.KeyInt == 0)
-	fp := &frameParams{
-		frameType:     spec.KEY_FRAME,
-		showFrame:     true,
-		frameIsIntra:  true,
-		errorRes:      true,
-		primaryRef:    spec.PRIMARY_REF_NONE,
-		refreshFlags:  allFrames,
-		baseQIdx:      e.cfg.QIndex,
-		txModeSelect:  true,
-		tileColsLog2:  e.cfg.TileColsLog2,
-		tileRowsLog2:  e.cfg.TileRowsLog2,
-		tileSizeBytes: 4,
-		orderHint:     e.frameNum & ((1 << uint(e.seq.orderHintBits)) - 1),
-		interpFilter:  spec.EIGHTTAP,
-	}
-	if !key {
-		fp.frameType = spec.INTER_FRAME
-		fp.frameIsIntra = false
-		fp.errorRes = false
-		fp.primaryRef = 0
-		fp.refreshFlags = 1
-		fp.highPrecMv = fp.baseQIdx < 128
-	}
-	fp.miCols = 2 * ((e.cfg.Width + 7) >> 3)
-	fp.miRows = 2 * ((e.cfg.Height + 7) >> 3)
-	fp.codedLossless = fp.baseQIdx == 0
-	frame, err := e.core.encode(pic, fp)
-	if err != nil {
-		return nil, err
-	}
-	out := writeOBU(nil, obuTemporalDelimiter, nil)
-	if fp.frameType == spec.KEY_FRAME {
-		out = append(out, e.SequenceHeader()...)
-	}
-	out = writeOBU(out, obuFrame, frame)
-	e.frameNum++
-	return out, nil
-}
-
-// Encode encodes pic (presentation timestamp pts) and returns zero or more
-// packets. Packets may be delayed when lookahead is in use; call Flush at
-// end of stream.
-func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
-	key := e.frameNum == 0 || (e.cfg.KeyInt > 0 && e.frameNum%e.cfg.KeyInt == 0)
-	data, err := e.EncodeFrame(pic)
-	if err != nil {
-		return nil, err
-	}
-	return []Packet{{Data: data, PTS: pts, Keyframe: key}}, nil
-}
-
-// Flush drains delayed packets.
-func (e *Encoder) Flush() ([]Packet, error) { return nil, nil }
 
 // Recon returns the reconstructed plane p of the last frame as 16-bit
 // samples with its visible width and height.
@@ -216,6 +194,7 @@ func newCore[P pixel.Pixel](e *Encoder) *frameEnc[P] {
 		fe.sbMask = 31
 	}
 	fe.sp = speedPreset(cfg.Speed)
+	fe.threads = cfg.Threads
 	aw := alignUp(fe.miCols*4, 128)
 	ah := alignUp(fe.miRows*4, 128)
 	for p := 0; p < fe.numPlanes; p++ {
@@ -336,24 +315,7 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	fe.setupRefs(fp, &frameCDF)
 
 	// search
-	for tr := 0; tr < fp.tileRows; tr++ {
-		for tc := 0; tc < fp.tileCols; tc++ {
-			fe.setTile(fp, tr, tc)
-			fe.cdf = frameCDF
-			fe.cc.clearAbove()
-			fe.acc.clearAbove()
-			aw := sbWriter[P]{fe: fe, s: sink{}, cdf: &fe.cdf, cc: &fe.acc, cursor: len(fe.blocks)}
-			for r := fe.grid.tileRow0; r < fe.grid.tileRow1; r += fe.sbSize4 {
-				fe.cc.clearLeft()
-				fe.acc.clearLeft()
-				for c := fe.grid.tileCol0; c < fe.grid.tileCol1; c += fe.sbSize4 {
-					fe.clearBlockDecoded(r, c)
-					fe.searchPartition(r, c, fe.sbSize, 0)
-					aw.writeSB(r, c)
-				}
-			}
-		}
-	}
+	fe.searchTiles(fp, &frameCDF)
 
 	fe.pickLoopFilter()
 	fe.pickCdef()

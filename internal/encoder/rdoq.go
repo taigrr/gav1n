@@ -4,22 +4,30 @@ import (
 	"github.com/taigrr/gav1n/internal/spec"
 )
 
-// txbCoder bundles what the coefficient rate functions need.
+// txbCoder bundles what the coefficient rate functions need. Decided levels
+// live in a zero-padded grid of bytes packing min(level,3)<<6 | min(level,15)
+// (see coeffCost), so context derivation is a few loads and a table lookup.
 type txbCoder struct {
 	cdf     *CDFContext
 	txSz    int
 	txSzCtx int
 	ptype   int
 	txClass int
-	bwl     int
+	bwl     uint
 	width   int
 	height  int
-	quant   []uint8
+	lst     int
+	grid    []uint8
+	o       [5]int // neighbour offsets (base uses all 5, br the first 3)
+	baseOff []uint8
+	brOff   []uint8
 }
 
-func newTxbCoder(cdf *CDFContext, txSz, txType, plane int, scratch *[1024]uint8) txbCoder {
+const levGridPad = 4
+
+func newTxbCoder(cdf *CDFContext, txSz, txType, plane int, scratch *[(32 + levGridPad) * (32 + levGridPad)]uint8) txbCoder {
 	adj := int(spec.Adjusted_Tx_Size[txSz])
-	bwl := int(spec.Tx_Width_Log2[adj])
+	bwl := uint(spec.Tx_Width_Log2[adj])
 	tc := txbCoder{
 		cdf:     cdf,
 		txSz:    txSz,
@@ -27,68 +35,54 @@ func newTxbCoder(cdf *CDFContext, txSz, txType, plane int, scratch *[1024]uint8)
 		ptype:   b2i(plane > 0),
 		txClass: getTxClass(txType),
 		bwl:     bwl,
-		width:   1 << uint(bwl),
+		width:   1 << bwl,
 		height:  int(spec.Tx_Height[adj]),
 	}
-	tc.quant = scratch[:tc.width*tc.height]
-	clear(tc.quant)
+	tc.lst = tc.width + levGridPad
+	tc.grid = scratch[:(tc.height+levGridPad)*tc.lst]
+	clear(tc.grid)
+	l := tc.lst
+	switch tc.txClass {
+	case spec.TX_CLASS_2D:
+		tc.o = [5]int{1, l, l + 1, 2, 2 * l}
+	case spec.TX_CLASS_HORIZ:
+		tc.o = [5]int{1, l, 2, 3, 4}
+	default:
+		tc.o = [5]int{1, l, 2 * l, 3 * l, 4 * l}
+	}
+	tab := &coefCtxTabs[txSz][tc.txClass]
+	tc.baseOff, tc.brOff = tab.base, tab.br
 	return tc
 }
 
+func (tc *txbCoder) at(pos int) []uint8 {
+	o := (pos>>tc.bwl)*tc.lst + pos&(tc.width-1)
+	return tc.grid[o : o+4*tc.lst+5]
+}
+
+// set records the decided magnitude at pos.
+func (tc *txbCoder) set(pos, level int) {
+	tc.grid[(pos>>tc.bwl)*tc.lst+pos&(tc.width-1)] = uint8(min(level, 3)<<6 | min(level, 15))
+}
+
 func (tc *txbCoder) baseCtx(pos int) int {
-	row := pos >> uint(tc.bwl)
-	col := pos - (row << uint(tc.bwl))
-	mag := 0
-	for idx := 0; idx < spec.SIG_REF_DIFF_OFFSET_NUM; idx++ {
-		rr := row + int(spec.Sig_Ref_Diff_Offset[tc.txClass][idx][0])
-		cc := col + int(spec.Sig_Ref_Diff_Offset[tc.txClass][idx][1])
-		if rr < tc.height && cc < tc.width {
-			mag += min(int(tc.quant[(rr<<uint(tc.bwl))+cc]), 3)
-		}
+	off := tc.baseOff[pos]
+	if off == 0xff {
+		return 0
 	}
-	cctx := min((mag+1)>>1, 4)
-	if tc.txClass == spec.TX_CLASS_2D {
-		if row == 0 && col == 0 {
-			return 0
-		}
-		return cctx + int(spec.Coeff_Base_Ctx_Offset[tc.txSz][min(row, 4)][min(col, 4)])
+	lp := tc.at(pos)
+	mag := int(lp[tc.o[0]]) + int(lp[tc.o[1]]) + int(lp[tc.o[2]]) + int(lp[tc.o[3]]) + int(lp[tc.o[4]])
+	lo := 4
+	if mag <= 512 {
+		lo = (mag + 64) >> 7
 	}
-	idx := col
-	if tc.txClass == spec.TX_CLASS_VERT {
-		idx = row
-	}
-	return cctx + int(spec.Coeff_Base_Pos_Ctx_Offset[min(idx, 2)])
+	return lo + int(off)
 }
 
 func (tc *txbCoder) brCtx(pos int) int {
-	row := pos >> uint(tc.bwl)
-	col := pos - (row << uint(tc.bwl))
-	mag := 0
-	for idx := 0; idx < 3; idx++ {
-		rr := row + int(spec.Mag_Ref_Offset_With_Tx_Class[tc.txClass][idx][0])
-		cc := col + int(spec.Mag_Ref_Offset_With_Tx_Class[tc.txClass][idx][1])
-		if rr < tc.height && cc < tc.width {
-			mag += min(int(tc.quant[rr*tc.width+cc]), spec.COEFF_BASE_RANGE+spec.NUM_BASE_LEVELS+1)
-		}
-	}
-	mag = min((mag+1)>>1, 6)
-	switch {
-	case pos == 0:
-		return mag
-	case tc.txClass == 0:
-		if row < 2 && col < 2 {
-			return mag + 7
-		}
-	case tc.txClass == 1:
-		if col == 0 {
-			return mag + 7
-		}
-	default:
-		if row == 0 {
-			return mag + 7
-		}
-	}
-	return mag + 14
+	lp := tc.at(pos)
+	hi := (int(lp[tc.o[0]]) + int(lp[tc.o[1]]) + int(lp[tc.o[2]])) & 63
+	return min((hi+1)>>1, 6) + int(tc.brOff[pos])
 }
 
 // levelRate returns the rate of coding magnitude level at pos (not the
@@ -146,7 +140,8 @@ func (tc *txbCoder) brRate(pos, level int) int {
 func (fe *frameEnc[P]) optimizeTxb(levels, coeffs []int32, scan []uint16, eob, txSz, txType, plane, dcQ, acQ int) int {
 	sh := dqShift(txSz)
 	distShift := uint(costShift + 4 + 2*sh)
-	tc := newTxbCoder(&fe.cdf, txSz, txType, plane, &fe.quantScr)
+	var grid [(32 + levGridPad) * (32 + levGridPad)]uint8
+	tc := newTxbCoder(&fe.cdf, txSz, txType, plane, &grid)
 	lambda := fe.lambda
 	distOf := func(a, lv, q int64) int64 {
 		e := a - ((lv * q) >> sh)
@@ -197,7 +192,7 @@ func (fe *frameEnc[P]) optimizeTxb(levels, coeffs []int32, scan []uint16, eob, t
 		} else {
 			levels[pos] = int32(best)
 		}
-		tc.quant[pos] = uint8(min(best, 15))
+		tc.set(pos, best)
 	}
 	for eob > 0 && levels[scan[eob-1]] == 0 {
 		eob--

@@ -5,10 +5,10 @@ import "github.com/taigrr/gav1n/internal/spec"
 // interNbr carries the neighbour reference information used by inter
 // contexts.
 type interNbr struct {
-	availU, availL              bool
-	aboveRef, leftRef           [2]int
-	aboveIntra, leftIntra       bool
-	aboveSingle, leftSingle     bool
+	availU, availL          bool
+	aboveRef, leftRef       [2]int
+	aboveIntra, leftIntra   bool
+	aboveSingle, leftSingle bool
 }
 
 func (g *modeGrid) interNbr(r, c int) interNbr {

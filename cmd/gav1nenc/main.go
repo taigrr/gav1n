@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"runtime/pprof"
 	"time"
 
 	"github.com/taigrr/gav1n"
@@ -43,7 +44,16 @@ func main() {
 	lossless := flag.Bool("lossless", false, "lossless encoding")
 	doPSNR := flag.Bool("psnr", false, "print per-frame and average PSNR")
 	quiet := flag.Bool("q", false, "quiet")
+	cpuprofile := flag.String("cpuprofile", "", "write CPU profile to file")
 	flag.Parse()
+	if *cpuprofile != "" {
+		pf, err := os.Create(*cpuprofile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		pprof.StartCPUProfile(pf)
+		defer pprof.StopCPUProfile()
+	}
 	args := flag.Args()
 	if *in == "" && len(args) > 0 {
 		*in, args = args[0], args[1:]

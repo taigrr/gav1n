@@ -9,6 +9,7 @@ import (
 const (
 	obuSequenceHeader    = 1
 	obuTemporalDelimiter = 2
+	obuFrameHeader       = 3
 	obuFrame             = 6
 )
 
@@ -65,10 +66,10 @@ func writeOBU(dst []byte, obuType int, payload []byte) []byte {
 func (s *seqParams) write() []byte {
 	w := bitio.NewWriter()
 	w.F(s.profile, 3)
-	w.Bit(0) // still_picture
-	w.Bit(0) // reduced_still_picture_header
-	w.Bit(0) // timing_info_present_flag
-	w.Bit(0) // initial_display_delay_present_flag
+	w.Bit(0)  // still_picture
+	w.Bit(0)  // reduced_still_picture_header
+	w.Bit(0)  // timing_info_present_flag
+	w.Bit(0)  // initial_display_delay_present_flag
 	w.F(0, 5) // operating_points_cnt_minus_1
 	w.F(0, 12)
 	w.F(s.levelIdx, 5)
@@ -175,12 +176,14 @@ type frameParams struct {
 	txModeSelect   bool
 	referenceSel   bool
 	skipModePres   bool
-	skipModeOK     bool
+	refHints       [spec.REFS_PER_FRAME]int
+	skipModeFrame  [2]int
 	allowWarped    bool
 	reducedTxSet   bool
 	lrType         [3]int // frame restoration type, coded form (lr_type)
 	lrUnitShift    int
 	lrUVShift      int
+	activeRefs     []int
 
 	// derived
 	miCols, miRows int
@@ -429,10 +432,52 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	}
 }
 
-// skipModeAllowed is set by the caller through skipModeFrames; kept simple:
-// the encoder only signals skip mode when it has computed it is allowed.
+// skipModeAllowed mirrors the decoder's skip_mode_params derivation and
+// records SkipModeFrame.
 func (f *frameParams) skipModeAllowed(s *seqParams) bool {
-	return !f.frameIsIntra && f.referenceSel && s.orderHint && f.skipModeOK
+	if f.frameIsIntra || !f.referenceSel || !s.orderHint {
+		return false
+	}
+	rel := func(a, b int) int {
+		diff := a - b
+		m := 1 << uint(s.orderHintBits-1)
+		return (diff & (m - 1)) - (diff & m)
+	}
+	fwdIdx, bwdIdx := -1, -1
+	var fwdHint, bwdHint int
+	for i := 0; i < spec.REFS_PER_FRAME; i++ {
+		h := f.refHints[i]
+		if rel(h, f.orderHint) < 0 {
+			if fwdIdx < 0 || rel(h, fwdHint) > 0 {
+				fwdIdx, fwdHint = i, h
+			}
+		} else if rel(h, f.orderHint) > 0 {
+			if bwdIdx < 0 || rel(h, bwdHint) < 0 {
+				bwdIdx, bwdHint = i, h
+			}
+		}
+	}
+	switch {
+	case fwdIdx < 0:
+		return false
+	case bwdIdx >= 0:
+		f.skipModeFrame = [2]int{spec.LAST_FRAME + min(fwdIdx, bwdIdx), spec.LAST_FRAME + max(fwdIdx, bwdIdx)}
+		return true
+	}
+	sfIdx, sfHint := -1, 0
+	for i := 0; i < spec.REFS_PER_FRAME; i++ {
+		h := f.refHints[i]
+		if rel(h, fwdHint) < 0 {
+			if sfIdx < 0 || rel(h, sfHint) > 0 {
+				sfIdx, sfHint = i, h
+			}
+		}
+	}
+	if sfIdx < 0 {
+		return false
+	}
+	f.skipModeFrame = [2]int{spec.LAST_FRAME + min(fwdIdx, sfIdx), spec.LAST_FRAME + max(fwdIdx, sfIdx)}
+	return true
 }
 
 func (f *frameParams) writeFrameSize(w *bitio.Writer, s *seqParams) {

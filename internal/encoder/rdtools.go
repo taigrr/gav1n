@@ -1,6 +1,7 @@
 package encoder
 
 import (
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"math"
 	"sort"
 
@@ -42,21 +43,7 @@ func iabs32(v int32) int32 {
 
 func (fe *frameEnc[P]) satd(plane, x, y, w, h int, pred []P, predStride int) int64 {
 	s := &fe.src[plane]
-	var sum int64
-	var d [16]int32
-	for by := 0; by < h; by += 4 {
-		for bx := 0; bx < w; bx += 4 {
-			for i := 0; i < 4; i++ {
-				sr := s.pix[(y+by+i)*s.stride+x+bx:]
-				pr := pred[(by+i)*predStride+bx:]
-				for j := 0; j < 4; j++ {
-					d[i*4+j] = int32(sr[j]) - int32(pr[j])
-				}
-			}
-			sum += satd4(&d)
-		}
-	}
-	return sum
+	return encdsp.SATD(s.pix[y*s.stride+x:], s.stride, pred, predStride, w, h)
 }
 
 // pruneLuma ranks candidates with a block-level prediction SATD and keeps
@@ -132,4 +119,3 @@ func (fe *frameEnc[P]) searchCflAlphas(g *blockGeom) (int, int) {
 	}
 	return alphas[1], alphas[2]
 }
-

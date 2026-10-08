@@ -35,7 +35,9 @@ func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
 type interCand struct {
 	mode     int
 	refMvIdx int
-	m        mv
+	refs     [2]int
+	m        [2]mv
+	st       *mvStack
 }
 
 // lumaInterTxPositions lists the luma transform blocks of an inter block
@@ -212,58 +214,95 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		maxSplit = min(fe.sp.interTxSplit, spec.MAX_VARTX_DEPTH)
 	}
 	skCtx := fe.grid.skipCtx(r, c)
+	var cands []interCand
+	var meMv [spec.TOTAL_REFS_PER_FRAME]mv
 	for _, ref := range fe.activeRefs {
 		stp := new(mvStack)
 		fe.mvp.findMvStack(r, c, bsize, [2]int{ref, spec.NONE}, stp)
-		st := *stp
-		var cands []interCand
+		refs := [2]int{ref, spec.NONE}
 		add := func(mode, idx int) {
-			cands = append(cands, interCand{mode: mode, refMvIdx: idx, m: predMvFor(&st, mode, idx, 0)})
+			cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
+				m: [2]mv{predMvFor(stp, mode, idx, 0)}})
 		}
 		add(spec.NEARESTMV, 0)
 		add(spec.NEARMV, 1)
-		for idx := 2; idx < 4 && st.numMvFound > idx; idx++ {
+		for idx := 2; idx < 4 && stp.numMvFound > idx; idx++ {
 			add(spec.NEARMV, idx)
 		}
 		add(spec.GLOBALMV, 0)
-		me := fe.motionSearch(&g, ref, &st)
+		me := fe.motionSearch(&g, ref, stp)
+		meMv[ref] = me
 		bestIdx, bestR := 0, math.MaxInt
-		for idx := 0; idx < 3 && (idx == 0 || st.numMvFound > idx); idx++ {
-			p := predMvFor(&st, spec.NEWMV, idx, 0)
+		for idx := 0; idx < 3 && (idx == 0 || stp.numMvFound > idx); idx++ {
+			p := predMvFor(stp, spec.NEWMV, idx, 0)
 			if rr := fe.mvRate(me, p); rr < bestR {
 				bestIdx, bestR = idx, rr
 			}
 		}
-		cands = append(cands, interCand{mode: spec.NEWMV, refMvIdx: bestIdx, m: me})
-		var seen [8]mv
-		nSeen := 0
-		isSeen := func(m mv) bool {
-			for _, x := range seen[:nSeen] {
-				if x == m {
-					return true
-				}
-			}
-			return false
-		}
-		for _, cd := range cands {
-			if cd.mode != spec.NEWMV {
-				if isSeen(cd.m) {
-					continue
-				}
-				seen[nSeen] = cd.m
-				nSeen++
-			} else if fe.sp.skipDupNew && isSeen(cd.m) {
+		cands = append(cands, interCand{mode: spec.NEWMV, refMvIdx: bestIdx, refs: refs, st: stp, m: [2]mv{me}})
+	}
+	if fe.fp.referenceSel && min(g.bw4, g.bh4) >= 2 && fe.sp.compound {
+		for _, r0 := range fe.activeRefs {
+			if r0 >= spec.BWDREF_FRAME {
 				continue
 			}
-			if !mvValid(cd.m) {
+			for _, r1 := range fe.activeRefs {
+				if r1 < spec.BWDREF_FRAME {
+					continue
+				}
+				refs := [2]int{r0, r1}
+				stp := new(mvStack)
+				fe.mvp.findMvStack(r, c, bsize, refs, stp)
+				add := func(mode, idx int) {
+					cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
+						m: [2]mv{predMvFor(stp, mode, idx, 0), predMvFor(stp, mode, idx, 1)}})
+				}
+				add(spec.NEAREST_NEARESTMV, 0)
+				add(spec.NEAR_NEARMV, 1)
+				add(spec.GLOBAL_GLOBALMV, 0)
+				bestIdx, bestR := 0, math.MaxInt
+				for idx := 0; idx < 2 && (idx == 0 || stp.numMvFound > idx+1); idx++ {
+					rr := fe.mvRate(meMv[r0], predMvFor(stp, spec.NEW_NEWMV, idx, 0)) +
+						fe.mvRate(meMv[r1], predMvFor(stp, spec.NEW_NEWMV, idx, 1))
+					if rr < bestR {
+						bestIdx, bestR = idx, rr
+					}
+				}
+				cands = append(cands, interCand{mode: spec.NEW_NEWMV, refMvIdx: bestIdx, refs: refs, st: stp,
+					m: [2]mv{meMv[r0], meMv[r1]}})
+			}
+		}
+	}
+	var seen []interCand
+	isSeen := func(cd *interCand) bool {
+		for i := range seen {
+			if seen[i].refs == cd.refs && seen[i].m == cd.m {
+				return true
+			}
+		}
+		return false
+	}
+	{
+		for _, cd := range cands {
+			newMode := cd.mode == spec.NEWMV || cd.mode == spec.NEW_NEWMV
+			if !newMode {
+				if isSeen(&cd) {
+					continue
+				}
+				seen = append(seen, cd)
+			} else if fe.sp.skipDupNew && isSeen(&cd) {
+				continue
+			}
+			if !mvValid(cd.m[0]) || !mvValid(cd.m[1]) {
 				continue
 			}
 			s0.restore(fe)
 			blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true,
-				refFrame: [2]int{ref, spec.NONE}, yMode: cd.mode, refMvIdx: cd.refMvIdx,
+				refFrame: cd.refs, yMode: cd.mode, refMvIdx: cd.refMvIdx,
 				interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}}
-			blk.mv[0] = cd.m
-			blk.stack = stp
+			blk.mv = cd.m
+			blk.stack = cd.st
+			st := *cd.st
 			blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
 			fe.storeInterMI(&blk, blk.txSize)
 			for p := 0; p < planes; p++ {
@@ -349,6 +388,7 @@ func (fe *frameEnc[P]) appendSkipTxbs(g *blockGeom) {
 	}
 	fe.lumaInterTx(g, leaf, func(x, y int) {
 		fe.txbs = append(fe.txbs, txbInfo{plane: 0, x4: x >> 2, y4: y >> 2, txSz: leaf})
+		fe.markTx(0, x, y, leaf)
 	})
 	planes := 1
 	if g.hasChroma {
@@ -374,6 +414,7 @@ func (fe *frameEnc[P]) appendSkipTxbs(g *blockGeom) {
 						continue
 					}
 					fe.txbs = append(fe.txbs, txbInfo{plane: plane, x4: sx >> 2, y4: sy >> 2, txSz: txSz})
+					fe.markTx(plane, sx, sy, txSz)
 				}
 			}
 		}
@@ -389,4 +430,13 @@ func (fe *frameEnc[P]) appendSkipTxbs(g *blockGeom) {
 			fe.cc.leftDc[plane][i] = 0
 		}
 	}
+}
+
+// markTx marks a transform block as decoded (BlockDecoded).
+func (fe *frameEnc[P]) markTx(plane, startX, startY, txSz int) {
+	subX, subY := fe.planeSub(plane)
+	row := (startY << uint(subY)) >> spec.MI_SIZE_LOG2
+	col := (startX << uint(subX)) >> spec.MI_SIZE_LOG2
+	fe.markDecoded(plane, (row&fe.sbMask)>>uint(subY), (col&fe.sbMask)>>uint(subX),
+		int(spec.Tx_Width[txSz])>>2, int(spec.Tx_Height[txSz])>>2)
 }

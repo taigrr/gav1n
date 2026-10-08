@@ -20,6 +20,8 @@ def ours(q):
     env = dict(os.environ, GAV1N_Y4M=clip, GAV1N_FRAMES=str(frames), GAV1N_Q=str(q2qi[q]), GAV1N_SPEED=speed_g)
     if mode == "intra":
         env["GAV1N_KEYINT"] = "1"
+    if mode == "gop":
+        env["GAV1N_GOP"] = "16"
     out = subprocess.run(["go", "test", "./internal/encoder/", "-run", "TestClip", "-count=1", "-v"],
                          env=env, capture_output=True, text=True).stdout
     m = re.search(r"bytes=(\d+) .*psnr=([\d.]+) fps=([\d.]+)", out)
