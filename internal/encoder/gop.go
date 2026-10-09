@@ -29,6 +29,7 @@ type gopState struct {
 	nextDisp int
 	lastKey  int
 	recon    [][3][]uint16
+	prevSrc  *Picture
 	// TU being assembled (hidden frames precede the next shown frame)
 	tu []byte
 }
@@ -88,6 +89,8 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 		if err != nil {
 			return nil, err
 		}
+		src := copyPicture(pic)
+		g.prevSrc = &src
 		return append(out, pk), nil
 	}
 	if e.gopSize() <= 1 {
@@ -123,6 +126,43 @@ func (e *Encoder) EncodeFrame(pic *Picture) ([]byte, error) {
 	return pk.Data, nil
 }
 
+type planStep struct {
+	idx    int // index into the queue
+	layer  int
+	hidden bool
+	show   bool // show_existing of a hidden frame
+	qDelta int
+}
+
+// gopPlan returns the coding order of a mini-GOP of n frames.
+func gopPlan(n int) []planStep {
+	var plan []planStep
+	if n == 1 {
+		return []planStep{{idx: 0, layer: 1}}
+	}
+	var rec func(lo, hi, layer int)
+	rec = func(lo, hi, layer int) {
+		if lo > hi {
+			return
+		}
+		if hi-lo+1 <= 2 || layer >= 4 {
+			for i := lo; i <= hi; i++ {
+				plan = append(plan, planStep{idx: i, layer: layer + 1})
+			}
+			return
+		}
+		mid := (lo + hi) / 2
+		plan = append(plan, planStep{idx: mid, layer: layer, hidden: true})
+		rec(lo, mid-1, layer+1)
+		plan = append(plan, planStep{idx: mid, layer: layer, show: true})
+		rec(mid+1, hi, layer+1)
+	}
+	plan = append(plan, planStep{idx: n - 1, layer: 0, hidden: true})
+	rec(0, n-2, 1)
+	plan = append(plan, planStep{idx: n - 1, layer: 0, show: true})
+	return plan
+}
+
 func (e *Encoder) flushQueue() ([]Packet, error) {
 	g := &e.gop
 	q := g.queue
@@ -130,52 +170,111 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	if len(q) == 0 {
 		return nil, nil
 	}
+	plan := gopPlan(len(q))
+	pics := make([]*Picture, len(q))
+	for i := range q {
+		pics[i] = &q[i].pic
+	}
+	if len(q) > 1 && g.prevSrc != nil && e.cfg.QIndex > 0 {
+		e.applyTPL(plan, q, pics)
+	}
+	if len(q) > 1 && e.tfStrength() > 0 {
+		// temporal filter of the altref source using preceding frames
+		n := len(q)
+		lo := max(0, n-1-e.tfFrames())
+		frames := pics[lo:n]
+		if f := temporalFilter(frames, len(frames)-1, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
+			e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.cfg.QIndex); f != nil {
+			pics[n-1] = f
+		}
+	}
 	var out []Packet
-	var err error
-	var rec func(lo, hi, layer int)
-	rec = func(lo, hi, layer int) {
-		if err != nil || lo > hi {
-			return
-		}
-		if hi-lo+1 <= 2 || layer >= 4 {
-			for i := lo; i <= hi; i++ {
-				var pk Packet
-				if pk, err = e.codeShownLayer(&q[i].pic, q[i].pts, q[i].disp, layer+1); err != nil {
-					return
-				}
-				out = append(out, pk)
+	for _, st := range plan {
+		it := &q[st.idx]
+		switch {
+		case st.show:
+			out = append(out, e.showExisting(it.pts, it.disp))
+		case st.hidden:
+			e.qDelta = st.qDelta
+			if _, err := e.codeFrame(pics[st.idx], 0, it.disp, false, false, st.layer); err != nil {
+				return nil, err
 			}
-			return
+		default:
+			e.qDelta = st.qDelta
+			pk, err := e.codeFrame(pics[st.idx], it.pts, it.disp, false, true, st.layer)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, pk)
 		}
-		mid := (lo + hi) / 2
-		if err = e.codeHidden(&q[mid].pic, q[mid].disp, layer); err != nil {
-			return
-		}
-		rec(lo, mid-1, layer+1)
-		if err != nil {
-			return
-		}
-		out = append(out, e.showExisting(q[mid].pts, q[mid].disp))
-		rec(mid+1, hi, layer+1)
 	}
-	n := len(q)
-	if n == 1 {
-		pk, err := e.codeShownLayer(&q[0].pic, q[0].pts, q[0].disp, 1)
-		if err != nil {
-			return nil, err
-		}
-		return []Packet{pk}, nil
-	}
-	// altref: last frame of the GOP, coded hidden first
-	if err := e.codeHidden(&q[n-1].pic, q[n-1].disp, 0); err != nil {
-		return nil, err
-	}
-	rec(0, n-2, 1)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, e.showExisting(q[n-1].pts, q[n-1].disp))
+	e.qDelta = 0
+	e.tplActive = false
+	last := copyPicture(&q[len(q)-1].pic)
+	g.prevSrc = &last
 	return out, nil
+}
+
+func (e *Encoder) tfStrength() int {
+	if e.cfg.QIndex == 0 || os.Getenv("GAV1N_NOTF") != "" {
+		return 0
+	}
+	return 5
+}
+
+func (e *Encoder) tfFrames() int {
+	if e.cfg.Speed >= 8 {
+		return 2
+	}
+	return 3
+}
+
+// applyTPL runs the TPL model over the GOP (index 0 = previous anchor) and
+// stores per-step q deltas.
+func (e *Encoder) applyTPL(plan []planStep, q []queuedPic, pics []*Picture) {
+	if os.Getenv("GAV1N_NOTPL") != "" {
+		return
+	}
+	g := &e.gop
+	frames := append([]*Picture{g.prevSrc}, pics...)
+	coded := []int{0}
+	var order []tplFrame
+	var steps []int
+	for si, st := range plan {
+		if st.show {
+			continue
+		}
+		d := st.idx + 1
+		var past, fut = -1, -1
+		for _, c := range coded {
+			if c < d && (past < 0 || c > past) {
+				past = c
+			}
+			if c > d && (fut < 0 || c < fut) {
+				fut = c
+			}
+		}
+		var refs []int
+		if past >= 0 {
+			refs = append(refs, past)
+		}
+		if fut >= 0 {
+			refs = append(refs, fut)
+		}
+		order = append(order, tplFrame{disp: d, refs: refs, layer: st.layer})
+		steps = append(steps, si)
+		coded = append(coded, d)
+	}
+	res := tplAnalysis(frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.cfg.QIndex)
+	e.tplActive = true
+	for i, si := range steps {
+		plan[si].qDelta = res.qDelta[i]
+		if os.Getenv("GAV1N_TPLDBG") != "" {
+			fmt.Fprintf(os.Stderr, "tpl idx %d layer %d hidden %v dq %d r0 %.3f\n", plan[si].idx, plan[si].layer, plan[si].hidden, res.qDelta[i], res.r0[i])
+		}
+	}
+	// propagate to show steps (unused) for completeness
+	_ = q
 }
 
 func (e *Encoder) codeShown(pic *Picture, pts int64, d int, key bool) (Packet, error) {
@@ -257,7 +356,10 @@ func (e *Encoder) selectRefs(fp *frameParams, d int) {
 	fp.activeRefs = fp.activeRefs[:0]
 	used := map[int]bool{}
 	wanted := []int{spec.LAST_FRAME, spec.BWDREF_FRAME, spec.ALTREF_FRAME, spec.GOLDEN_FRAME, spec.LAST2_FRAME}
-	if e.cfg.Speed >= 6 {
+	switch {
+	case e.cfg.Speed >= 9:
+		wanted = wanted[:2]
+	case e.cfg.Speed >= 6:
 		wanted = wanted[:3]
 	}
 	for _, r := range wanted {
@@ -350,6 +452,9 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	} else {
 		fp.baseQIdx = e.layerQ(key, layer)
 	}
+	if fp.baseQIdx > 0 && e.tplActive && !key {
+		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
+	}
 	fp.codedLossless = fp.baseQIdx == 0 && e.cfg.QIndex == 0
 	if fp.baseQIdx == 0 && !fp.codedLossless {
 		fp.baseQIdx = 1
@@ -370,6 +475,7 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		if !show {
 			fp.showable = true
 		}
+		fp.skipModePres = fp.skipModeAllowed(&e.seq) && e.cfg.Speed >= 0
 		slot := e.pickRefreshSlot(d)
 		fp.refreshFlags = 1 << uint(slot)
 	}
@@ -379,6 +485,9 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	if e.rc != nil {
 		e.rc.update(kind, fp.baseQIdx, len(payload))
+	}
+	if os.Getenv("GAV1N_FRAMEDBG") != "" {
+		fmt.Fprintf(os.Stderr, "frame disp %d layer %d show %v q %d bytes %d\n", d, layer, show, fp.baseQIdx, len(payload))
 	}
 	// DPB bookkeeping
 	for i := 0; i < spec.NUM_REF_FRAMES; i++ {

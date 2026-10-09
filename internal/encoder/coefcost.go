@@ -167,8 +167,17 @@ func coeffCost(cdf *CDFContext, ptype, txSzCtx, txSz, txType, eob int, levels []
 		o := (pos>>bwl)*lst + pos&(width-1)
 		return g[o : o+4*lst+5]
 	}
+	// Signs and Golomb remainders are accounted as nonzero levels are seen,
+	// so no second pass over the scan is needed.
+	maxBr := spec.NUM_BASE_LEVELS + spec.COEFF_BASE_RANGE
+	nnz := 0
 	put := func(lp []uint8, level int) {
 		lp[0] = uint8(min(level, 3)<<6 | min(level, 15))
+		nnz++
+		culLevel += level
+		if level > maxBr {
+			cost += (2*bits.Len(uint(level-maxBr)) - 1) * costOne
+		}
 	}
 	absLevel := func(pos int) int {
 		v := int(levels[pos])
@@ -239,30 +248,18 @@ func coeffCost(cdf *CDFContext, ptype, txSzCtx, txSz, txType, eob int, levels []
 		if level > spec.NUM_BASE_LEVELS {
 			cost += brCost(&brCdfs[min(((hi&63)+1)>>1, 6)], level-spec.NUM_BASE_LEVELS-1)
 		}
+		if level != 0 {
+			put(lp, level)
+		}
 	}
 
-	// signs and Golomb remainders
-	maxBr := spec.NUM_BASE_LEVELS + spec.COEFF_BASE_RANGE
-	for ci := 0; ci < eob; ci++ {
-		v := int(levels[scan[ci]])
-		if v == 0 {
-			continue
-		}
-		sign := 0
-		if v < 0 {
-			sign = 1
-			v = -v
-		}
-		if ci == 0 {
-			cost += symCost(dcSignCdf, sign, 2)
-			dcCategory = 2 - sign
-		} else {
-			cost += costOne
-		}
-		if v > maxBr {
-			cost += (2*bits.Len(uint(v-maxBr)) - 1) * costOne
-		}
-		culLevel += v
+	// AC signs are equiprobable bits; DC uses dc_sign.
+	if dc := levels[0]; dc != 0 {
+		sign := b2i(dc < 0)
+		cost += symCost(dcSignCdf, sign, 2) + (nnz-1)*costOne
+		dcCategory = 2 - sign
+	} else {
+		cost += nnz * costOne
 	}
 	return cost, min(63, culLevel), dcCategory
 }

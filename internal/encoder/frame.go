@@ -100,6 +100,10 @@ type frameEnc[P pixel.Pixel] struct {
 	endCDF     CDFContext
 	refPool    []*refPic[P]
 	workers    []*frameEnc[P]
+	stackArena [][]mvStack
+	stackUsed  int
+	candBuf    []interCand
+	seenBuf    []interCand
 	threads    int
 }
 

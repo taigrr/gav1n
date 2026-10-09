@@ -79,6 +79,8 @@ type Encoder struct {
 	gop gopState
 	rcQ func(key bool, layer int) int
 	rc  *rateControl
+	qDelta    int
+	tplActive bool
 }
 
 type frameCore interface {
@@ -310,6 +312,7 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 		return nil, err
 	}
 	fe.setupFrame(fp)
+	fe.stackUsed = 0
 	fp.tileLayout(fe.seq)
 	frameCDF := fe.frameCDF()
 	fe.setupRefs(fp, &frameCDF)

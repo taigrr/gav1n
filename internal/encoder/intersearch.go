@@ -24,6 +24,7 @@ func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
 	n := fe.grid.interNbr(r, c)
 	cnt := fe.countSink()
 	cnt.symbol(0, fe.cdf.IsInter[n.isInterCtx()][:])
+	cnt.cost += fe.skipModeRate(r, c, bsize, false)
 	jIntra := fe.searchIntraBlock(r, c, bsize, depth) + fe.lambda*int64(cnt.cost)
 	if jInter <= jIntra {
 		sB.restore(fe)
@@ -184,6 +185,7 @@ func (fe *frameEnc[P]) storeInterMI(blk *blockInfo, txSize int) {
 				txSize:   uint8(txSize),
 				interp:   [2]uint8{uint8(blk.interp[0]), uint8(blk.interp[1])},
 				skip:     blk.skip,
+				skipMode: blk.skipMode,
 				isInter:  true,
 			}
 			if blk.refFrame[1] <= spec.INTRA_FRAME {
@@ -214,10 +216,11 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		maxSplit = min(fe.sp.interTxSplit, spec.MAX_VARTX_DEPTH)
 	}
 	skCtx := fe.grid.skipCtx(r, c)
-	var cands []interCand
+	cands := fe.candBuf[:0]
+	defer func() { fe.candBuf = cands[:0] }()
 	var meMv [spec.TOTAL_REFS_PER_FRAME]mv
 	for _, ref := range fe.activeRefs {
-		stp := new(mvStack)
+		stp := fe.newStack()
 		fe.mvp.findMvStack(r, c, bsize, [2]int{ref, spec.NONE}, stp)
 		refs := [2]int{ref, spec.NONE}
 		add := func(mode, idx int) {
@@ -251,7 +254,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 					continue
 				}
 				refs := [2]int{r0, r1}
-				stp := new(mvStack)
+				stp := fe.newStack()
 				fe.mvp.findMvStack(r, c, bsize, refs, stp)
 				add := func(mode, idx int) {
 					cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
@@ -273,7 +276,8 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 		}
 	}
-	var seen []interCand
+	seen := fe.seenBuf[:0]
+	defer func() { fe.seenBuf = seen[:0] }()
 	isSeen := func(cd *interCand) bool {
 		for i := range seen {
 			if seen[i].refs == cd.refs && seen[i].m == cd.m {
@@ -308,7 +312,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			for p := 0; p < planes; p++ {
 				fe.interPredictPlane(&g, p)
 			}
-			modeRate := fe.interModeRate(&blk, &st, &n)
+			modeRate := fe.interModeRate(&blk, &st, &n) + fe.skipModeRate(r, c, bsize, false)
 			predDist := fe.blockSSE(&g, planes)
 			// skip candidate: prediction only
 			cnt := fe.countSink()
@@ -373,9 +377,45 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 		}
 	}
+	if fe.skipModeOK(bsize) {
+		s0.restore(fe)
+		refs := fe.fp.skipModeFrame
+		stp := fe.newStack()
+		fe.mvp.findMvStack(r, c, bsize, refs, stp)
+		blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true, skip: true, skipMode: true,
+			refFrame: refs, yMode: spec.NEAREST_NEARESTMV,
+			interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}, stack: stp}
+		blk.mv = [2]mv{stp.refStackMv[0][0], stp.refStackMv[0][1]}
+		blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
+		if mvValid(blk.mv[0]) && mvValid(blk.mv[1]) {
+			fe.storeInterMI(&blk, blk.txSize)
+			for p := 0; p < planes; p++ {
+				fe.interPredictPlane(&g, p)
+			}
+			j := fe.rd(fe.skipModeRate(r, c, bsize, true), fe.blockSSE(&g, planes))
+			if j < bestJ {
+				fe.appendSkipTxbs(&g)
+				blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
+				bestJ, best = j, blk
+				sb.save(fe, r, c, bsize, 7, true, s0)
+			}
+		}
+	}
 	sb.restore(fe)
 	fe.blocks = append(fe.blocks, best)
 	return bestJ
+}
+
+func (fe *frameEnc[P]) skipModeOK(bsize int) bool {
+	return fe.fp.skipModePres && blockWidth(bsize) >= 8 && blockHeight(bsize) >= 8
+}
+
+// skipModeRate is the cost of the skip_mode flag (0 when not coded).
+func (fe *frameEnc[P]) skipModeRate(r, c, bsize int, v bool) int {
+	if !fe.skipModeOK(bsize) {
+		return 0
+	}
+	return symCost(fe.cdf.SkipMode[fe.grid.skipModeCtx(r, c)][:], b2i(v), 2)
 }
 
 // appendSkipTxbs records the (uncoded) transform blocks of a skipped inter
@@ -439,4 +479,16 @@ func (fe *frameEnc[P]) markTx(plane, startX, startY, txSz int) {
 	col := (startX << uint(subX)) >> spec.MI_SIZE_LOG2
 	fe.markDecoded(plane, (row&fe.sbMask)>>uint(subY), (col&fe.sbMask)>>uint(subX),
 		int(spec.Tx_Width[txSz])>>2, int(spec.Tx_Height[txSz])>>2)
+}
+
+const stackChunk = 1024
+
+// newStack returns an mvStack valid until the end of the frame.
+func (fe *frameEnc[P]) newStack() *mvStack {
+	if fe.stackUsed == len(fe.stackArena)*stackChunk {
+		fe.stackArena = append(fe.stackArena, make([]mvStack, stackChunk))
+	}
+	st := &fe.stackArena[fe.stackUsed/stackChunk][fe.stackUsed%stackChunk]
+	fe.stackUsed++
+	return st
 }

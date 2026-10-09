@@ -22,8 +22,9 @@ def ours(q):
         env["GAV1N_KEYINT"] = "1"
     if mode == "gop":
         env["GAV1N_GOP"] = "16"
-    out = subprocess.run(["go", "test", "./internal/encoder/", "-run", "TestClip", "-count=1", "-v"],
-                         env=env, capture_output=True, text=True).stdout
+    tb = os.environ.get("GAV1N_TESTBIN")
+    cmd = [tb, "-test.run", "TestClip", "-test.v"] if tb else ["go", "test", "./internal/encoder/", "-run", "TestClip", "-count=1", "-v"]
+    out = subprocess.run(cmd, env=env, capture_output=True, text=True).stdout
     m = re.search(r"bytes=(\d+) .*psnr=([\d.]+) fps=([\d.]+)", out)
     if not m:
         print(out)

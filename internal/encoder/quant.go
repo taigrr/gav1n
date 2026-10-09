@@ -2,6 +2,7 @@ package encoder
 
 import (
 	"math/bits"
+	"sync"
 
 	"github.com/taigrr/gav1n/internal/spec"
 )
@@ -21,42 +22,76 @@ func dqShift(txSz int) uint {
 // offsets in 1/128 of the quantizer step.
 func quantize(levels, coeffs []int32, n int, scan []uint16, txSz, dcQ, acQ, rndDC, rndAC int) int {
 	sh := dqShift(txSz)
-	clear(levels[:n])
-	// Division by the quantizer is replaced by an exact multiply-shift
-	// (dividends are < 2^31); the per-position quantizer choice is hoisted
-	// by handling DC separately.
+	// Coefficients are visited in raster order (sequential memory, no scan
+	// gather); eob is the highest scan index of a nonzero level, found via
+	// the inverse scan. Division by the quantizer is an exact multiply-shift
+	// (dividends are < 2^31) and DC is peeled out of the loop.
+	inv := inverseScan(scan)[:n]
+	lv := levels[:n]
+	cf := coeffs[:n]
+	eob := 0
+	if c := int64(cf[0]); c != 0 {
+		a := c
+		if a < 0 {
+			a = -a
+		}
+		l := ((a << sh) + int64(dcQ*rndDC>>7)) / int64(dcQ)
+		l = min(l, 0xFFFFFF/int64(dcQ))
+		if c < 0 {
+			l = -l
+		}
+		lv[0] = int32(l)
+		if l != 0 {
+			eob = int(inv[0]) + 1
+		}
+	} else {
+		lv[0] = 0
+	}
 	acDiv := newDivider(acQ)
 	acRnd := int64(acQ * rndAC >> 7)
 	acMax := int64(0xFFFFFF / acQ)
-	eob := 0
-	for ci, p16 := range scan[:n] {
-		pos := int(p16)
-		c := int64(coeffs[pos])
+	for pos := 1; pos < n; pos++ {
+		c := int64(cf[pos])
 		if c == 0 {
+			lv[pos] = 0
 			continue
 		}
 		a := c
 		if a < 0 {
 			a = -a
 		}
-		var lv int64
-		if pos == 0 {
-			lv = ((a << sh) + int64(dcQ*rndDC>>7)) / int64(dcQ)
-			lv = min(lv, 0xFFFFFF/int64(dcQ))
-		} else {
-			lv = acDiv.div((a << sh) + acRnd)
-			lv = min(lv, acMax)
-		}
-		if lv == 0 {
+		l := min(acDiv.div((a<<sh)+acRnd), acMax)
+		if l == 0 {
+			lv[pos] = 0
 			continue
 		}
 		if c < 0 {
-			lv = -lv
+			l = -l
 		}
-		levels[pos] = int32(lv)
-		eob = ci + 1
+		lv[pos] = int32(l)
+		eob = max(eob, int(inv[pos])+1)
 	}
 	return eob
+}
+
+var (
+	invScanMu sync.Mutex
+	invScans  = map[*uint16][]uint16{}
+)
+
+// inverseScan returns inv with inv[scan[i]] == i (cached per scan table).
+func inverseScan(scan []uint16) []uint16 {
+	invScanMu.Lock()
+	inv, ok := invScans[&scan[0]]
+	if !ok {
+		inv = make([]uint16, len(scan))
+		for i, p := range scan {
+			inv[p] = uint16(i)
+		}
+		invScans[&scan[0]] = inv
+	}
+	invScanMu.Unlock()
+	return inv
 }
 
 // divider computes floor(x/d) for 0 <= x < 2^31 as (x*m)>>k.

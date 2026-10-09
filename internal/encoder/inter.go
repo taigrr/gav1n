@@ -194,6 +194,10 @@ func (fe *frameEnc[P]) motionSearch(g *blockGeom, refFrame int, st *mvStack) mv 
 		tryStart(st.refStackMv[i][0])
 	}
 	rng := fe.sp.meRange
+	dist := abs(fe.relDist(fe.mvp.refOrderHint[refFrame], fe.fp.orderHint))
+	for k := 1; k < dist && rng < 128; k <<= 1 {
+		rng <<= 1
+	}
 	cx, cy := bestDx, bestDy
 	for step := rng; step >= 1; step >>= 1 {
 		for {
@@ -232,11 +236,28 @@ func (fe *frameEnc[P]) motionSearch(g *blockGeom, refFrame int, st *mvStack) mv 
 	}
 	for _, s := range steps {
 		c := bestMv
-		for _, d := range [8][2]int32{{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, 1}, {-1, 1}, {1, -1}} {
+		var cost4 [4]int64
+		for i, d := range [4][2]int32{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
 			m := mv{c[0] + d[0]*s, c[1] + d[1]*s}
+			cost4[i] = math.MaxInt64
 			if !mvValid(m) {
 				continue
 			}
+			cost4[i] = subCost(m)
+			if cost4[i] < bestSub {
+				bestSub, bestMv = cost4[i], m
+			}
+		}
+		// diagonal towards the better vertical and horizontal neighbours
+		dy, dx := int32(-1), int32(-1)
+		if cost4[1] < cost4[0] {
+			dy = 1
+		}
+		if cost4[3] < cost4[2] {
+			dx = 1
+		}
+		m := mv{c[0] + dy*s, c[1] + dx*s}
+		if mvValid(m) {
 			if v := subCost(m); v < bestSub {
 				bestSub, bestMv = v, m
 			}

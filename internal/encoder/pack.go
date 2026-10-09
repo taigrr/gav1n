@@ -159,6 +159,12 @@ func (w *sbWriter[P]) writeInterFrameModeInfo(blk *blockInfo, g *blockGeom, cdef
 	s := &w.s
 	r, col := blk.miRow, blk.miCol
 	n := fe.grid.interNbr(r, col)
+	if fe.fp.skipModePres && blockWidth(blk.miSize) >= 8 && blockHeight(blk.miSize) >= 8 {
+		s.symbol(b2i(blk.skipMode), c.SkipMode[fe.grid.skipModeCtx(r, col)][:])
+		if blk.skipMode {
+			return
+		}
+	}
 	s.symbol(b2i(blk.skip), c.Skip[fe.grid.skipCtx(r, col)][:])
 	if cdefPending && !blk.skip && fe.cfg.cdefEnabled && !fe.lossless {
 		s.literal(blk.cdefIdx, fe.cfg.cdefBits)

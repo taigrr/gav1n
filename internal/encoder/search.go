@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/taigrr/gav1n/internal/dsp/fdct"
 	"github.com/taigrr/gav1n/internal/dsp/ipred"
@@ -57,15 +58,6 @@ func speedPreset(speed int) *speedCfg {
 		interTxSplit: 1,
 		compound:     true,
 	}
-	if speed >= 6 {
-		s.meRange = 8
-		s.interTxSplit = 0
-		s.skipIntraIfSkip = true
-		s.skipDupNew = true
-	}
-	if speed >= 8 {
-		s.subpelSteps = 2
-	}
 	switch {
 	case speed <= 1:
 	case speed <= 3:
@@ -86,12 +78,65 @@ func speedPreset(speed int) *speedCfg {
 	default:
 		s.txDepth = 0
 		s.modePrune = 2
-		s.txTypes = 0
+		s.txTypes = 1
 		s.angles = false
 		s.filterIntra = false
 		s.rect = false
-		s.minBsize = spec.BLOCK_8X8
+		if speed >= 9 {
+			s.minBsize = spec.BLOCK_8X8
+		}
+		if speed >= 10 {
+			s.txTypes = 0
+		}
 		s.uvModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.UV_CFL_PRED}
+	}
+	if speed >= 6 {
+		s.meRange = 8
+		s.interTxSplit = 0
+		s.skipIntraIfSkip = true
+		s.skipDupNew = true
+	}
+	if speed >= 8 {
+		s.subpelSteps = 2
+	}
+	if speed >= 9 {
+		s.meRange = 4
+		s.subpelSteps = 1
+		s.compound = false
+	}
+	if v := os.Getenv("GAV1N_SP"); v != "" {
+		for _, kv := range strings.Split(v, ",") {
+			k, val, _ := strings.Cut(kv, "=")
+			n, _ := strconv.Atoi(val)
+			switch k {
+			case "rect":
+				s.rect = n != 0
+			case "txtypes":
+				s.txTypes = n
+			case "prune":
+				s.modePrune = n
+			case "txdepth":
+				s.txDepth = n
+			case "minb":
+				s.minBsize = n
+			case "uvall":
+				s.uvModes = append(append([]int(nil), allYModes...), spec.UV_CFL_PRED)
+			case "subpel":
+				s.subpelSteps = n
+			case "me":
+				s.meRange = n
+			case "intertx":
+				s.interTxSplit = n
+			case "angles":
+				s.angles = n != 0
+			}
+		}
+	}
+	if speed >= 10 {
+		s.minBsize = spec.BLOCK_16X16
+		s.lumaModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.PAETH_PRED}
+		s.modePrune = 1
+		s.uvModes = []int{spec.DC_PRED, spec.UV_CFL_PRED}
 	}
 	return s
 }

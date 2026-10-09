@@ -52,7 +52,8 @@ type blockInfo struct {
 	compoundType int
 	compoundIdx  int
 	compGroupIdx int
-	txSplit      int      // uniform var-tx split depth for inter blocks
+	txSplit      int // uniform var-tx split depth for inter blocks
+	skipMode     bool
 	stack        *mvStack // MV prediction state seen by the decoder for this block
 }
 
@@ -324,4 +325,15 @@ func (g *modeGrid) storeMI(blk *blockInfo, isInter bool, hasChroma bool) {
 			mi.txSize = uint8(blk.txSize)
 		}
 	}
+}
+
+func (g *modeGrid) skipModeCtx(r, c int) int {
+	ctx := 0
+	if g.inside(r-1, c) && g.at(r-1, c).skipMode {
+		ctx++
+	}
+	if g.inside(r, c-1) && g.at(r, c-1).skipMode {
+		ctx++
+	}
+	return ctx
 }

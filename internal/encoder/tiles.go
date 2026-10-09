@@ -35,7 +35,10 @@ func (fe *frameEnc[P]) syncWorker(w *frameEnc[P]) {
 	cc, acc := w.cc, w.acc
 	snaps := w.snaps
 	blocks, txbs, coefs := w.blocks[:0], w.txbs[:0], w.coefs[:0]
+	arena := w.stackArena
 	*w = *fe
+	w.stackArena, w.stackUsed = arena, 0
+	w.candBuf, w.seenBuf = nil, nil
 	if cc.aboveLevel[0] == nil {
 		cc.alloc(fe.miCols, fe.miRows)
 		acc.alloc(fe.miCols, fe.miRows)
