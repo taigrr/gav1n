@@ -47,9 +47,8 @@ func TestRef1D(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	for kind := range 3 {
 		for l := 2; l <= 6; l++ {
-			k := kernels[kind][l-2]
 			rf := refTxfmTypeLs[l-2][kind]
-			if k == nil {
+			if rf == nil {
 				continue
 			}
 			n := 1 << l
@@ -61,8 +60,8 @@ func TestRef1D(t *testing.T) {
 				}
 				rf(in[:], out[:], bit)
 				tt := in
-				k(&tt, &cospiData[bit-cosBitMin], uint(bit))
-				for i := range n {
+				run1D(kind, l, tt[:], &cospiData[bit-cosBitMin], uint(bit))
+				for i := range min(n, 32) {
 					if tt[i] != out[i] {
 						t.Fatalf("kind %d n %d bit %d: [%d] got %d want %d", kind, n, bit, i, tt[i], out[i])
 					}
@@ -236,27 +235,30 @@ func TestForwardNoAlloc(t *testing.T) {
 }
 
 func BenchmarkForward(b *testing.B) {
-	cases := []struct{ txSz, txType int }{
-		{spec.TX_4X4, spec.DCT_DCT}, {spec.TX_8X8, spec.ADST_ADST},
-		{spec.TX_16X16, spec.DCT_DCT}, {spec.TX_32X32, spec.DCT_DCT},
-		{spec.TX_64X64, spec.DCT_DCT}, {spec.TX_16X8, spec.FLIPADST_DCT},
-		{spec.TX_32X8, spec.IDTX},
-	}
-	for _, bd := range []int{8, 10} {
-		for _, c := range cases {
-			w := int(spec.Tx_Width[c.txSz])
-			h := int(spec.Tx_Height[c.txSz])
+	types := []struct {
+		name string
+		typ  int
+	}{{"DCT", spec.DCT_DCT}, {"ADST", spec.ADST_ADST}, {"FLIPDCT", spec.FLIPADST_DCT}, {"IDTX", spec.IDTX}, {"HDCT", spec.H_DCT}}
+	for _, bd := range []int{8, 10, 12} {
+		for txSz := range spec.TX_SIZES_ALL {
+			w := int(spec.Tx_Width[txSz])
+			h := int(spec.Tx_Height[txSz])
 			res := make([]int16, w*h)
 			rng := rand.New(rand.NewPCG(1, 1))
 			for i := range res {
 				res[i] = int16(rng.IntN(511) - 255)
 			}
 			coeffs := make([]int32, min(w, 32)*min(h, 32))
-			b.Run(fmt.Sprintf("%dx%d/type%d/bd%d", w, h, c.txType, bd), func(b *testing.B) {
-				for b.Loop() {
-					Forward(coeffs, res, w, c.txSz, c.txType, bd)
+			for _, ty := range types {
+				if !itx.Valid(txSz, ty.typ) {
+					continue
 				}
-			})
+				b.Run(fmt.Sprintf("bd%d/%dx%d/%s", bd, w, h, ty.name), func(b *testing.B) {
+					for b.Loop() {
+						Forward(coeffs, res, w, txSz, ty.typ, bd)
+					}
+				})
+			}
 		}
 	}
 }

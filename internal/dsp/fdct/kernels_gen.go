@@ -2,7 +2,7 @@
 
 package fdct
 
-func fdct4(t *[64]int32, c *[64]int32, bit uint) {
+func fdct4(t *[4]int32, c *[64]int32, bit uint) {
 	kn16 := -c[16]
 	kn32 := -c[32]
 	kp16 := c[16]
@@ -26,7 +26,7 @@ func fdct4(t *[64]int32, c *[64]int32, bit uint) {
 	t[3] = v8
 }
 
-func fdct8(t *[64]int32, c *[64]int32, bit uint) {
+func fdct8(t *[8]int32, c *[64]int32, bit uint) {
 	kn16 := -c[16]
 	kn32 := -c[32]
 	kn40 := -c[40]
@@ -82,7 +82,7 @@ func fdct8(t *[64]int32, c *[64]int32, bit uint) {
 	t[7] = v26
 }
 
-func fdct16(t *[64]int32, c *[64]int32, bit uint) {
+func fdct16(t *[16]int32, c *[64]int32, bit uint) {
 	kn16 := -c[16]
 	kn20 := -c[20]
 	kn32 := -c[32]
@@ -215,7 +215,7 @@ func fdct16(t *[64]int32, c *[64]int32, bit uint) {
 	t[15] = v74
 }
 
-func fdct32(t *[64]int32, c *[64]int32, bit uint) {
+func fdct32(t *[32]int32, c *[64]int32, bit uint) {
 	kn10 := -c[10]
 	kn16 := -c[16]
 	kn18 := -c[18]
@@ -526,7 +526,7 @@ func fdct32(t *[64]int32, c *[64]int32, bit uint) {
 	t[31] = v194
 }
 
-func fadst8(t *[64]int32, c *[64]int32, bit uint) {
+func fadst8(t *[8]int32, c *[64]int32, bit uint) {
 	kn16 := -c[16]
 	kn20 := -c[20]
 	kn32 := -c[32]
@@ -599,7 +599,7 @@ func fadst8(t *[64]int32, c *[64]int32, bit uint) {
 	t[7] = v29
 }
 
-func fadst16(t *[64]int32, c *[64]int32, bit uint) {
+func fadst16(t *[16]int32, c *[64]int32, bit uint) {
 	kn10 := -c[10]
 	kn16 := -c[16]
 	kn18 := -c[18]
@@ -769,21 +769,11 @@ func fadst16(t *[64]int32, c *[64]int32, bit uint) {
 }
 
 func fdct64(t *[64]int32, c *[64]int32, bit uint) {
-	kn1 := -c[1]
-	kn10 := -c[10]
 	kn12 := -c[12]
-	kn13 := -c[13]
 	kn16 := -c[16]
-	kn17 := -c[17]
-	kn18 := -c[18]
-	kn2 := -c[2]
 	kn20 := -c[20]
-	kn21 := -c[21]
 	kn24 := -c[24]
-	kn25 := -c[25]
-	kn26 := -c[26]
 	kn28 := -c[28]
-	kn29 := -c[29]
 	kn32 := -c[32]
 	kn33 := -c[33]
 	kn34 := -c[34]
@@ -797,7 +787,6 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	kn45 := -c[45]
 	kn48 := -c[48]
 	kn49 := -c[49]
-	kn5 := -c[5]
 	kn50 := -c[50]
 	kn52 := -c[52]
 	kn53 := -c[53]
@@ -807,7 +796,6 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	kn60 := -c[60]
 	kn61 := -c[61]
 	kn8 := -c[8]
-	kn9 := -c[9]
 	kp1 := c[1]
 	kp10 := c[10]
 	kp11 := c[11]
@@ -834,38 +822,26 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	kp30 := c[30]
 	kp31 := c[31]
 	kp32 := c[32]
-	kp33 := c[33]
-	kp34 := c[34]
 	kp35 := c[35]
 	kp36 := c[36]
-	kp37 := c[37]
 	kp38 := c[38]
 	kp39 := c[39]
 	kp4 := c[4]
 	kp40 := c[40]
-	kp41 := c[41]
-	kp42 := c[42]
 	kp43 := c[43]
 	kp44 := c[44]
-	kp45 := c[45]
 	kp46 := c[46]
 	kp47 := c[47]
 	kp48 := c[48]
-	kp49 := c[49]
 	kp5 := c[5]
-	kp50 := c[50]
 	kp51 := c[51]
 	kp52 := c[52]
-	kp53 := c[53]
 	kp54 := c[54]
 	kp55 := c[55]
 	kp56 := c[56]
-	kp57 := c[57]
-	kp58 := c[58]
 	kp59 := c[59]
 	kp6 := c[6]
 	kp60 := c[60]
-	kp61 := c[61]
 	kp62 := c[62]
 	kp63 := c[63]
 	kp7 := c[7]
@@ -1202,9 +1178,7 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	v265 := v167 + v210
 	v266 := v168 + v209
 	v267 := halfBtf(kp32, v213, kp32, v214, bit)
-	v268 := halfBtf(kn32, v214, kp32, v213, bit)
 	v269 := halfBtf(kp48, v215, kp16, v216, bit)
-	v270 := halfBtf(kp48, v216, kn16, v215, bit)
 	v271 := v173 + v217
 	v272 := v173 - v217
 	v273 := v176 - v218
@@ -1246,9 +1220,7 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	v309 := halfBtf(kp8, v263, kp56, v238, bit)
 	v310 := halfBtf(kp8, v264, kp56, v237, bit)
 	v311 := halfBtf(kp56, v271, kp8, v274, bit)
-	v312 := halfBtf(kp24, v272, kp40, v273, bit)
 	v313 := halfBtf(kp24, v273, kn40, v272, bit)
-	v314 := halfBtf(kp56, v274, kn8, v271, bit)
 	v315 := v219 + v275
 	v316 := v219 - v275
 	v317 := v222 - v276
@@ -1298,13 +1270,9 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	v361 := v265 + v310
 	v362 := v266 + v309
 	v363 := halfBtf(kp60, v315, kp4, v322, bit)
-	v364 := halfBtf(kp28, v316, kp36, v321, bit)
 	v365 := halfBtf(kp44, v317, kp20, v320, bit)
-	v366 := halfBtf(kp12, v318, kp52, v319, bit)
 	v367 := halfBtf(kp12, v319, kn52, v318, bit)
-	v368 := halfBtf(kp44, v320, kn20, v317, bit)
 	v369 := halfBtf(kp28, v321, kn36, v316, bit)
-	v370 := halfBtf(kp60, v322, kn4, v315, bit)
 	v371 := v279 + v323
 	v372 := v279 - v323
 	v373 := v282 - v324
@@ -1338,21 +1306,13 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	v401 := halfBtf(kp60, v360, kn4, v333, bit)
 	v402 := halfBtf(kp4, v361, kp60, v332, bit)
 	v403 := halfBtf(kp62, v371, kp2, v386, bit)
-	v404 := halfBtf(kp30, v372, kp34, v385, bit)
 	v405 := halfBtf(kp46, v373, kp18, v384, bit)
-	v406 := halfBtf(kp14, v374, kp50, v383, bit)
 	v407 := halfBtf(kp54, v375, kp10, v382, bit)
-	v408 := halfBtf(kp22, v376, kp42, v381, bit)
 	v409 := halfBtf(kp38, v377, kp26, v380, bit)
-	v410 := halfBtf(kp6, v378, kp58, v379, bit)
 	v411 := halfBtf(kp6, v379, kn58, v378, bit)
-	v412 := halfBtf(kp38, v380, kn26, v377, bit)
 	v413 := halfBtf(kp22, v381, kn42, v376, bit)
-	v414 := halfBtf(kp54, v382, kn10, v375, bit)
 	v415 := halfBtf(kp14, v383, kn50, v374, bit)
-	v416 := halfBtf(kp46, v384, kn18, v373, bit)
 	v417 := halfBtf(kp30, v385, kn34, v372, bit)
-	v418 := halfBtf(kp62, v386, kn2, v371, bit)
 	v419 := v331 + v387
 	v420 := v331 - v387
 	v421 := v334 - v388
@@ -1386,37 +1346,21 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	v449 := v362 - v402
 	v450 := v362 + v402
 	v451 := halfBtf(kp63, v419, kp1, v450, bit)
-	v452 := halfBtf(kp31, v420, kp33, v449, bit)
 	v453 := halfBtf(kp47, v421, kp17, v448, bit)
-	v454 := halfBtf(kp15, v422, kp49, v447, bit)
 	v455 := halfBtf(kp55, v423, kp9, v446, bit)
-	v456 := halfBtf(kp23, v424, kp41, v445, bit)
 	v457 := halfBtf(kp39, v425, kp25, v444, bit)
-	v458 := halfBtf(kp7, v426, kp57, v443, bit)
 	v459 := halfBtf(kp59, v427, kp5, v442, bit)
-	v460 := halfBtf(kp27, v428, kp37, v441, bit)
 	v461 := halfBtf(kp43, v429, kp21, v440, bit)
-	v462 := halfBtf(kp11, v430, kp53, v439, bit)
 	v463 := halfBtf(kp51, v431, kp13, v438, bit)
-	v464 := halfBtf(kp19, v432, kp45, v437, bit)
 	v465 := halfBtf(kp35, v433, kp29, v436, bit)
-	v466 := halfBtf(kp3, v434, kp61, v435, bit)
 	v467 := halfBtf(kp3, v435, kn61, v434, bit)
-	v468 := halfBtf(kp35, v436, kn29, v433, bit)
 	v469 := halfBtf(kp19, v437, kn45, v432, bit)
-	v470 := halfBtf(kp51, v438, kn13, v431, bit)
 	v471 := halfBtf(kp11, v439, kn53, v430, bit)
-	v472 := halfBtf(kp43, v440, kn21, v429, bit)
 	v473 := halfBtf(kp27, v441, kn37, v428, bit)
-	v474 := halfBtf(kp59, v442, kn5, v427, bit)
 	v475 := halfBtf(kp7, v443, kn57, v426, bit)
-	v476 := halfBtf(kp39, v444, kn25, v425, bit)
 	v477 := halfBtf(kp23, v445, kn41, v424, bit)
-	v478 := halfBtf(kp55, v446, kn9, v423, bit)
 	v479 := halfBtf(kp15, v447, kn49, v422, bit)
-	v480 := halfBtf(kp47, v448, kn17, v421, bit)
 	v481 := halfBtf(kp31, v449, kn33, v420, bit)
-	v482 := halfBtf(kp63, v450, kn1, v419, bit)
 	t[0] = v267
 	t[1] = v451
 	t[2] = v403
@@ -1449,36 +1393,4 @@ func fdct64(t *[64]int32, c *[64]int32, bit uint) {
 	t[29] = v465
 	t[30] = v417
 	t[31] = v481
-	t[32] = v268
-	t[33] = v452
-	t[34] = v404
-	t[35] = v468
-	t[36] = v364
-	t[37] = v460
-	t[38] = v412
-	t[39] = v476
-	t[40] = v312
-	t[41] = v456
-	t[42] = v408
-	t[43] = v472
-	t[44] = v368
-	t[45] = v464
-	t[46] = v416
-	t[47] = v480
-	t[48] = v270
-	t[49] = v454
-	t[50] = v406
-	t[51] = v470
-	t[52] = v366
-	t[53] = v462
-	t[54] = v414
-	t[55] = v478
-	t[56] = v314
-	t[57] = v458
-	t[58] = v410
-	t[59] = v474
-	t[60] = v370
-	t[61] = v466
-	t[62] = v418
-	t[63] = v482
 }

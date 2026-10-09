@@ -99,8 +99,10 @@ func emitRef(b *bytes.Buffer, f fn) {
 	b.WriteString("}\n\n")
 }
 
+type ssaDef struct{ name, expr string }
+
 type ssa struct {
-	b      *bytes.Buffer
+	defs   []ssaDef
 	n      int
 	arr    map[string][]string // "input","output","step" -> current value names
 	alias  map[string]string
@@ -189,13 +191,16 @@ func (s *ssa) op(a, o, c string) string {
 func (s *ssa) def(e string) string {
 	s.n++
 	v := fmt.Sprintf("v%d", s.n)
-	fmt.Fprintf(s.b, "%s := %s\n", v, e)
+	s.defs = append(s.defs, ssaDef{v, e})
 	return v
 }
 
+var reIdent = regexp.MustCompile(`\b(?:v|x|kp|kn)\d+\b`)
+
+// emitSSA emits f in SSA form. 64-point transforms only produce their first
+// 32 outputs (libaom zeroes the rest), and dead code is removed.
 func emitSSA(out *bytes.Buffer, f fn, vector bool) {
-	var body bytes.Buffer
-	s := &ssa{b: &body, arr: map[string][]string{}, alias: map[string]string{}, vector: vector, consts: map[string]bool{}}
+	s := &ssa{arr: map[string][]string{}, alias: map[string]string{}, vector: vector, consts: map[string]bool{}}
 	in := make([]string, f.size)
 	for i := range in {
 		in[i] = fmt.Sprintf("x%d", i)
@@ -214,12 +219,24 @@ func emitSSA(out *bytes.Buffer, f fn, vector bool) {
 			s.arr[s.alias["bf1"]][i] = v
 		}
 	}
+	nOut := min(f.size, 32)
+	live := map[string]bool{}
+	for _, v := range s.arr["output"][:nOut] {
+		live[v] = true
+	}
+	for i := len(s.defs) - 1; i >= 0; i-- {
+		if live[s.defs[i].name] {
+			for _, id := range reIdent.FindAllString(s.defs[i].expr, -1) {
+				live[id] = true
+			}
+		}
+	}
 	name := f.name
 	if vector {
-		fmt.Fprintf(out, "func %sV(t *[64]vec, c *[64]int32, bit uint64) {\n", name)
+		fmt.Fprintf(out, "func %sV(t *[%d]vec, c *[64]int32, bit uint64) {\n", name, f.size)
 		out.WriteString("var zero vec\n_ = zero\nrnd := broadcast(int32(1) << (bit - 1))\n")
 	} else {
-		fmt.Fprintf(out, "func %s(t *[64]int32, c *[64]int32, bit uint) {\n", name)
+		fmt.Fprintf(out, "func %s(t *[%d]int32, c *[64]int32, bit uint) {\n", name, f.size)
 	}
 	keys := make([]string, 0, len(s.consts))
 	for k := range s.consts {
@@ -233,6 +250,9 @@ func emitSSA(out *bytes.Buffer, f fn, vector bool) {
 			n = "kn" + k[1:]
 			e = "-" + e
 		}
+		if !live[n] {
+			continue
+		}
 		if vector {
 			fmt.Fprintf(out, "%s := broadcast(%s)\n", n, e)
 		} else {
@@ -240,10 +260,16 @@ func emitSSA(out *bytes.Buffer, f fn, vector bool) {
 		}
 	}
 	for i := range f.size {
-		fmt.Fprintf(out, "x%d := t[%d]\n", i, i)
+		if live[fmt.Sprintf("x%d", i)] {
+			fmt.Fprintf(out, "x%d := t[%d]\n", i, i)
+		}
 	}
-	out.Write(body.Bytes())
-	for i, v := range s.arr["output"] {
+	for _, d := range s.defs {
+		if live[d.name] {
+			fmt.Fprintf(out, "%s := %s\n", d.name, d.expr)
+		}
+	}
+	for i, v := range s.arr["output"][:nOut] {
 		fmt.Fprintf(out, "t[%d] = %s\n", i, v)
 	}
 	out.WriteString("}\n\n")

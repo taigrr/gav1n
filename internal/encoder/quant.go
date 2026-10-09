@@ -50,21 +50,21 @@ func quantize(levels, coeffs []int32, n int, scan []uint16, txSz, dcQ, acQ, rndD
 	acDiv := newDivider(acQ)
 	acRnd := int64(acQ * rndAC >> 7)
 	acMax := int64(0xFFFFFF / acQ)
+	// Dead zone: |c| < thr quantizes to 0 without a multiply. lv >= 1 iff
+	// (|c|<<sh) + rnd >= q, i.e. |c| >= ceil((q-rnd) / 2^sh).
+	thr := (int64(acQ) - acRnd + (1 << sh) - 1) >> sh
+	thr = max(thr, 1)
+	clear(lv[1:])
 	for pos := 1; pos < n; pos++ {
 		c := int64(cf[pos])
-		if c == 0 {
-			lv[pos] = 0
-			continue
-		}
 		a := c
 		if a < 0 {
 			a = -a
 		}
-		l := min(acDiv.div((a<<sh)+acRnd), acMax)
-		if l == 0 {
-			lv[pos] = 0
+		if a < thr {
 			continue
 		}
+		l := min(acDiv.div((a<<sh)+acRnd), acMax)
 		if c < 0 {
 			l = -l
 		}

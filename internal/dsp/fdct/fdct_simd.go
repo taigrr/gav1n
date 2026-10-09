@@ -6,38 +6,38 @@ import "github.com/taigrr/gav1n/internal/spec"
 
 var simdEnabled = useSIMD()
 
-func run1DV(kind, log2n int, t *[64]vec, c *[64]int32, bit uint64) {
+func run1DV(kind, log2n int, t []vec, c *[64]int32, bit uint64) {
 	switch kind<<3 | log2n {
 	case kindDCT<<3 | 2:
-		fdct4V(t, c, bit)
+		fdct4V((*[4]vec)(t), c, bit)
 	case kindDCT<<3 | 3:
-		fdct8V(t, c, bit)
+		fdct8V((*[8]vec)(t), c, bit)
 	case kindDCT<<3 | 4:
-		fdct16V(t, c, bit)
+		fdct16V((*[16]vec)(t), c, bit)
 	case kindDCT<<3 | 5:
-		fdct32V(t, c, bit)
+		fdct32V((*[32]vec)(t), c, bit)
 	case kindDCT<<3 | 6:
-		fdct64V(t, c, bit)
+		fdct64V((*[64]vec)(t), c, bit)
 	case kindADST<<3 | 2:
-		fadst4V(t, c, bit)
+		fadst4V((*[4]vec)(t), c, bit)
 	case kindADST<<3 | 3:
-		fadst8V(t, c, bit)
+		fadst8V((*[8]vec)(t), c, bit)
 	case kindADST<<3 | 4:
-		fadst16V(t, c, bit)
+		fadst16V((*[16]vec)(t), c, bit)
 	case kindIdentity<<3 | 2:
-		fidentity4V(t, c, bit)
+		fidentity4V((*[4]vec)(t), c, bit)
 	case kindIdentity<<3 | 3:
-		fidentity8V(t, c, bit)
+		fidentity8V((*[8]vec)(t), c, bit)
 	case kindIdentity<<3 | 4:
-		fidentity16V(t, c, bit)
+		fidentity16V((*[16]vec)(t), c, bit)
 	case kindIdentity<<3 | 5:
-		fidentity32V(t, c, bit)
+		fidentity32V((*[32]vec)(t), c, bit)
 	default:
 		panic("fdct: invalid transform")
 	}
 }
 
-func fadst4V(t *[64]vec, _ *[64]int32, bit uint64) {
+func fadst4V(t *[4]vec, _ *[64]int32, bit uint64) {
 	sinpi := &sinpiData[bit-cosBitMin]
 	k1, k2 := broadcast(sinpi[1]), broadcast(sinpi[2])
 	k3, k4 := broadcast(sinpi[3]), broadcast(sinpi[4])
@@ -60,70 +60,182 @@ func fadst4V(t *[64]vec, _ *[64]int32, bit uint64) {
 	t[3] = x2.Sub(x0).Add(s4).Add(rnd).ShiftAllRight(bit)
 }
 
-func fidentity4V(t *[64]vec, _ *[64]int32, _ uint64) {
+func fidentity4V(t *[4]vec, _ *[64]int32, _ uint64) {
 	k, rnd := broadcast(newSqrt2), broadcast(1<<(newSqrt2Bits-1))
 	for i := range 4 {
 		t[i] = t[i].Mul(k).Add(rnd).ShiftAllRight(newSqrt2Bits)
 	}
 }
 
-func fidentity8V(t *[64]vec, _ *[64]int32, _ uint64) {
+func fidentity8V(t *[8]vec, _ *[64]int32, _ uint64) {
 	for i := range 8 {
 		t[i] = t[i].ShiftAllLeft(1)
 	}
 }
 
-func fidentity16V(t *[64]vec, _ *[64]int32, _ uint64) {
+func fidentity16V(t *[16]vec, _ *[64]int32, _ uint64) {
 	k, rnd := broadcast(2*newSqrt2), broadcast(1<<(newSqrt2Bits-1))
 	for i := range 16 {
 		t[i] = t[i].Mul(k).Add(rnd).ShiftAllRight(newSqrt2Bits)
 	}
 }
 
-func fidentity32V(t *[64]vec, _ *[64]int32, _ uint64) {
+func fidentity32V(t *[32]vec, _ *[64]int32, _ uint64) {
 	for i := range 32 {
 		t[i] = t[i].ShiftAllLeft(2)
 	}
 }
 
-// forward2DSIMD is the vectorized forward2D: the column pass transforms
-// lanes columns at once (lane = column), the row pass lanes rows at once
-// (lane = row). It uses wrapping 32-bit lanes like libaom's SIMD paths,
-// which is exact for residuals up to 10-bit; 12-bit uses the scalar path.
+type params struct {
+	w, h, tw, th, log2W, log2H int
+	ck, rk                     int
+	cosCol, cosRow             uint64
+	cc, cr                     *[64]int32
+	flipUD, flipLR             bool
+	s0, s1, s2                 uint64
+	rect                       bool
+}
+
+func newParams(txSz, txType int) params {
+	log2W := int(spec.Tx_Width_Log2[txSz])
+	log2H := int(spec.Tx_Height_Log2[txSz])
+	w, h := 1<<log2W, 1<<log2H
+	sh := &fwdShift[txSz]
+	p := params{
+		w: w, h: h, tw: min(w, 32), th: min(h, 32), log2W: log2W, log2H: log2H,
+		ck: colKind(txType), rk: rowKind(txType),
+		cosCol: uint64(fwdCosBitCol[log2W-2][log2H-2]),
+		cosRow: uint64(fwdCosBitRow[log2W-2][log2H-2]),
+		s0:     uint64(sh[0]), s1: uint64(-sh[1]), s2: uint64(-sh[2]),
+		rect: log2W-log2H == 1 || log2H-log2W == 1,
+	}
+	p.cc = &cospiData[p.cosCol-cosBitMin]
+	p.cr = &cospiData[p.cosRow-cosBitMin]
+	p.flipUD, p.flipLR = flips(txType)
+	return p
+}
+
+// forward2DSIMD is the vectorized forward2D. It uses wrapping 32-bit lanes
+// like libaom's SIMD paths, which is exact for residuals up to 10-bit;
+// 12-bit uses the scalar path. buf holds w*th values.
 func forward2DSIMD(buf, coeffs []int32, residual []int16, stride, txSz, txType, bitDepth int) bool {
 	if !simdEnabled || bitDepth > 10 {
 		return false
 	}
-	log2W := int(spec.Tx_Width_Log2[txSz])
-	log2H := int(spec.Tx_Height_Log2[txSz])
-	w, h := 1<<log2W, 1<<log2H
-	tw, th := min(w, 32), min(h, 32)
-	sh := &fwdShift[txSz]
-	cosCol := uint64(fwdCosBitCol[log2W-2][log2H-2])
-	cosRow := uint64(fwdCosBitRow[log2W-2][log2H-2])
-	ck, rk := colKind(txType), rowKind(txType)
-	cc := &cospiData[cosCol-cosBitMin]
-	cr := &cospiData[cosRow-cosBitMin]
-	flipUD, flipLR := flips(txType)
-	s0 := uint64(sh[0])
-	s1 := uint64(-sh[1])
-	s2 := uint64(-sh[2])
-	rect := log2W-log2H == 1 || log2H-log2W == 1
+	p := newParams(txSz, txType)
+	if p.w < lanes || p.th < lanes {
+		var t [64]vec
+		forwardGather(&p, t[:], buf, coeffs, residual, stride)
+		return true
+	}
+	switch max(p.w, p.h) {
+	case 4:
+		var t [4]vec
+		forwardBlocks(&p, t[:], buf, coeffs, residual, stride)
+	case 8:
+		var t [8]vec
+		forwardBlocks(&p, t[:], buf, coeffs, residual, stride)
+	case 16:
+		var t [16]vec
+		forwardBlocks(&p, t[:], buf, coeffs, residual, stride)
+	case 32:
+		var t [32]vec
+		forwardBlocks(&p, t[:], buf, coeffs, residual, stride)
+	default:
+		var t [64]vec
+		forwardBlocks(&p, t[:], buf, coeffs, residual, stride)
+	}
+	return true
+}
 
-	buf = buf[:w*h]
-	var t [64]vec
+// forwardBlocks needs w >= lanes and th >= lanes. The column pass works on
+// lanes columns at a time and stores its output transposed (buf[c*th+r]),
+// so the row pass loads lanes rows per vector directly; the row pass result
+// is transposed back in lanes x lanes blocks. Only the th coded rows of the
+// column pass are kept (64-point DCTs compute only their first 32 outputs).
+func forwardBlocks(p *params, t []vec, buf, coeffs []int32, residual []int16, stride int) {
+	w, h, th, tw := p.w, p.h, p.th, p.tw
+	buf = buf[:w*th]
+	_ = residual[(h-1)*stride+w-1]
+	s0, s1, s2 := p.s0, p.s1, p.s2
+	r1 := broadcast(int32(1) << s1 >> 1)
+	tc := t[:h]
+	for c0 := 0; c0 < w; c0 += lanes {
+		for r := range tc {
+			sr := r
+			if p.flipUD {
+				sr = h - 1 - r
+			}
+			tc[r] = loadRes(residual[sr*stride+c0 : sr*stride+w]).ShiftAllLeft(s0)
+		}
+		run1DV(p.ck, p.log2H, tc, p.cc, p.cosCol)
+		for r0 := 0; r0 < th; r0 += lanes {
+			blk := tc[r0 : r0+lanes]
+			if s1 > 0 {
+				for i := range blk {
+					blk[i] = blk[i].Add(r1).ShiftAllRight(s1)
+				}
+			}
+			transposeBlock(blk)
+			for i := range blk {
+				c := c0 + i
+				if p.flipLR {
+					c = w - 1 - c
+				}
+				blk[i].Store(buf[c*th+r0 : c*th+r0+lanes])
+			}
+		}
+	}
+
+	r2 := broadcast(int32(1) << s2 >> 1)
+	kSqrt2 := broadcast(newSqrt2)
+	kRnd := broadcast(1 << (newSqrt2Bits - 1))
+	coeffs = coeffs[:th*tw]
+	tr := t[:w]
+	for r0 := 0; r0 < th; r0 += lanes {
+		for c := range tr {
+			tr[c] = loadSliceV(buf[c*th+r0 : c*th+r0+lanes])
+		}
+		run1DV(p.rk, p.log2W, tr, p.cr, p.cosRow)
+		for c0 := 0; c0 < tw; c0 += lanes {
+			blk := tr[c0 : c0+lanes]
+			for i := range blk {
+				v := blk[i]
+				if s2 > 0 {
+					v = v.Add(r2).ShiftAllRight(s2)
+				}
+				if p.rect {
+					v = v.Mul(kSqrt2).Add(kRnd).ShiftAllRight(newSqrt2Bits)
+				}
+				blk[i] = v
+			}
+			transposeBlock(blk)
+			for l := range blk {
+				o := (r0+l)*tw + c0
+				blk[l].Store(coeffs[o : o+lanes])
+			}
+		}
+	}
+}
+
+// forwardGather handles blocks narrower than lanes in either dimension by
+// gathering lanes through a scalar staging array.
+func forwardGather(p *params, t []vec, buf, coeffs []int32, residual []int16, stride int) {
+	w, h, tw, th := p.w, p.h, p.tw, p.th
+	buf = buf[:w*th]
 	var tmp [lanes]int32
 	_ = residual[(h-1)*stride+w-1]
+	s0, s1, s2 := p.s0, p.s1, p.s2
 	r1 := broadcast(int32(1) << s1 >> 1)
 	for c0 := 0; c0 < w; c0 += lanes {
 		n := min(lanes, w-c0)
 		for r := range h {
 			sr := r
-			if flipUD {
+			if p.flipUD {
 				sr = h - 1 - r
 			}
 			row := residual[sr*stride : sr*stride+w]
-			if flipLR {
+			if p.flipLR {
 				for l := range n {
 					tmp[l] = int32(row[w-1-c0-l])
 				}
@@ -134,18 +246,14 @@ func forward2DSIMD(buf, coeffs []int32, residual []int16, stride, txSz, txType, 
 			}
 			t[r] = loadArray(&tmp).ShiftAllLeft(s0)
 		}
-		run1DV(ck, log2H, &t, cc, cosCol)
-		for r := range h {
+		run1DV(p.ck, p.log2H, t[:h], p.cc, p.cosCol)
+		for r := range th {
 			v := t[r]
 			if s1 > 0 {
 				v = v.Add(r1).ShiftAllRight(s1)
 			}
-			if n == lanes {
-				v.Store(buf[r*w+c0:])
-			} else {
-				v.StoreArray(&tmp)
-				copy(buf[r*w+c0:r*w+w], tmp[:n])
-			}
+			v.StoreArray(&tmp)
+			copy(buf[r*w+c0:r*w+c0+n], tmp[:n])
 		}
 	}
 
@@ -161,13 +269,13 @@ func forward2DSIMD(buf, coeffs []int32, residual []int16, stride, txSz, txType, 
 			}
 			t[c] = loadArray(&tmp)
 		}
-		run1DV(rk, log2W, &t, cr, cosRow)
+		run1DV(p.rk, p.log2W, t[:w], p.cr, p.cosRow)
 		for c := range tw {
 			v := t[c]
 			if s2 > 0 {
 				v = v.Add(r2).ShiftAllRight(s2)
 			}
-			if rect {
+			if p.rect {
 				v = v.Mul(kSqrt2).Add(kRnd).ShiftAllRight(newSqrt2Bits)
 			}
 			v.StoreArray(&tmp)
@@ -176,5 +284,4 @@ func forward2DSIMD(buf, coeffs []int32, residual []int16, stride, txSz, txType, 
 			}
 		}
 	}
-	return true
 }

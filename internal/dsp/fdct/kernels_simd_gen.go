@@ -4,7 +4,7 @@
 
 package fdct
 
-func fdct4V(t *[64]vec, c *[64]int32, bit uint64) {
+func fdct4V(t *[4]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
@@ -31,7 +31,7 @@ func fdct4V(t *[64]vec, c *[64]int32, bit uint64) {
 	t[3] = v8
 }
 
-func fdct8V(t *[64]vec, c *[64]int32, bit uint64) {
+func fdct8V(t *[8]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
@@ -90,7 +90,7 @@ func fdct8V(t *[64]vec, c *[64]int32, bit uint64) {
 	t[7] = v26
 }
 
-func fdct16V(t *[64]vec, c *[64]int32, bit uint64) {
+func fdct16V(t *[16]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
@@ -226,7 +226,7 @@ func fdct16V(t *[64]vec, c *[64]int32, bit uint64) {
 	t[15] = v74
 }
 
-func fdct32V(t *[64]vec, c *[64]int32, bit uint64) {
+func fdct32V(t *[32]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
@@ -540,7 +540,7 @@ func fdct32V(t *[64]vec, c *[64]int32, bit uint64) {
 	t[31] = v194
 }
 
-func fadst8V(t *[64]vec, c *[64]int32, bit uint64) {
+func fadst8V(t *[8]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
@@ -616,7 +616,7 @@ func fadst8V(t *[64]vec, c *[64]int32, bit uint64) {
 	t[7] = v29
 }
 
-func fadst16V(t *[64]vec, c *[64]int32, bit uint64) {
+func fadst16V(t *[16]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
@@ -792,21 +792,11 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	var zero vec
 	_ = zero
 	rnd := broadcast(int32(1) << (bit - 1))
-	kn1 := broadcast(-c[1])
-	kn10 := broadcast(-c[10])
 	kn12 := broadcast(-c[12])
-	kn13 := broadcast(-c[13])
 	kn16 := broadcast(-c[16])
-	kn17 := broadcast(-c[17])
-	kn18 := broadcast(-c[18])
-	kn2 := broadcast(-c[2])
 	kn20 := broadcast(-c[20])
-	kn21 := broadcast(-c[21])
 	kn24 := broadcast(-c[24])
-	kn25 := broadcast(-c[25])
-	kn26 := broadcast(-c[26])
 	kn28 := broadcast(-c[28])
-	kn29 := broadcast(-c[29])
 	kn32 := broadcast(-c[32])
 	kn33 := broadcast(-c[33])
 	kn34 := broadcast(-c[34])
@@ -820,7 +810,6 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	kn45 := broadcast(-c[45])
 	kn48 := broadcast(-c[48])
 	kn49 := broadcast(-c[49])
-	kn5 := broadcast(-c[5])
 	kn50 := broadcast(-c[50])
 	kn52 := broadcast(-c[52])
 	kn53 := broadcast(-c[53])
@@ -830,7 +819,6 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	kn60 := broadcast(-c[60])
 	kn61 := broadcast(-c[61])
 	kn8 := broadcast(-c[8])
-	kn9 := broadcast(-c[9])
 	kp1 := broadcast(c[1])
 	kp10 := broadcast(c[10])
 	kp11 := broadcast(c[11])
@@ -857,38 +845,26 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	kp30 := broadcast(c[30])
 	kp31 := broadcast(c[31])
 	kp32 := broadcast(c[32])
-	kp33 := broadcast(c[33])
-	kp34 := broadcast(c[34])
 	kp35 := broadcast(c[35])
 	kp36 := broadcast(c[36])
-	kp37 := broadcast(c[37])
 	kp38 := broadcast(c[38])
 	kp39 := broadcast(c[39])
 	kp4 := broadcast(c[4])
 	kp40 := broadcast(c[40])
-	kp41 := broadcast(c[41])
-	kp42 := broadcast(c[42])
 	kp43 := broadcast(c[43])
 	kp44 := broadcast(c[44])
-	kp45 := broadcast(c[45])
 	kp46 := broadcast(c[46])
 	kp47 := broadcast(c[47])
 	kp48 := broadcast(c[48])
-	kp49 := broadcast(c[49])
 	kp5 := broadcast(c[5])
-	kp50 := broadcast(c[50])
 	kp51 := broadcast(c[51])
 	kp52 := broadcast(c[52])
-	kp53 := broadcast(c[53])
 	kp54 := broadcast(c[54])
 	kp55 := broadcast(c[55])
 	kp56 := broadcast(c[56])
-	kp57 := broadcast(c[57])
-	kp58 := broadcast(c[58])
 	kp59 := broadcast(c[59])
 	kp6 := broadcast(c[6])
 	kp60 := broadcast(c[60])
-	kp61 := broadcast(c[61])
 	kp62 := broadcast(c[62])
 	kp63 := broadcast(c[63])
 	kp7 := broadcast(c[7])
@@ -1225,9 +1201,7 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	v265 := v167.Add(v210)
 	v266 := v168.Add(v209)
 	v267 := v213.Mul(kp32).Add(v214.Mul(kp32)).Add(rnd).ShiftAllRight(bit)
-	v268 := v214.Mul(kn32).Add(v213.Mul(kp32)).Add(rnd).ShiftAllRight(bit)
 	v269 := v215.Mul(kp48).Add(v216.Mul(kp16)).Add(rnd).ShiftAllRight(bit)
-	v270 := v216.Mul(kp48).Add(v215.Mul(kn16)).Add(rnd).ShiftAllRight(bit)
 	v271 := v173.Add(v217)
 	v272 := v173.Sub(v217)
 	v273 := v176.Sub(v218)
@@ -1269,9 +1243,7 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	v309 := v263.Mul(kp8).Add(v238.Mul(kp56)).Add(rnd).ShiftAllRight(bit)
 	v310 := v264.Mul(kp8).Add(v237.Mul(kp56)).Add(rnd).ShiftAllRight(bit)
 	v311 := v271.Mul(kp56).Add(v274.Mul(kp8)).Add(rnd).ShiftAllRight(bit)
-	v312 := v272.Mul(kp24).Add(v273.Mul(kp40)).Add(rnd).ShiftAllRight(bit)
 	v313 := v273.Mul(kp24).Add(v272.Mul(kn40)).Add(rnd).ShiftAllRight(bit)
-	v314 := v274.Mul(kp56).Add(v271.Mul(kn8)).Add(rnd).ShiftAllRight(bit)
 	v315 := v219.Add(v275)
 	v316 := v219.Sub(v275)
 	v317 := v222.Sub(v276)
@@ -1321,13 +1293,9 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	v361 := v265.Add(v310)
 	v362 := v266.Add(v309)
 	v363 := v315.Mul(kp60).Add(v322.Mul(kp4)).Add(rnd).ShiftAllRight(bit)
-	v364 := v316.Mul(kp28).Add(v321.Mul(kp36)).Add(rnd).ShiftAllRight(bit)
 	v365 := v317.Mul(kp44).Add(v320.Mul(kp20)).Add(rnd).ShiftAllRight(bit)
-	v366 := v318.Mul(kp12).Add(v319.Mul(kp52)).Add(rnd).ShiftAllRight(bit)
 	v367 := v319.Mul(kp12).Add(v318.Mul(kn52)).Add(rnd).ShiftAllRight(bit)
-	v368 := v320.Mul(kp44).Add(v317.Mul(kn20)).Add(rnd).ShiftAllRight(bit)
 	v369 := v321.Mul(kp28).Add(v316.Mul(kn36)).Add(rnd).ShiftAllRight(bit)
-	v370 := v322.Mul(kp60).Add(v315.Mul(kn4)).Add(rnd).ShiftAllRight(bit)
 	v371 := v279.Add(v323)
 	v372 := v279.Sub(v323)
 	v373 := v282.Sub(v324)
@@ -1361,21 +1329,13 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	v401 := v360.Mul(kp60).Add(v333.Mul(kn4)).Add(rnd).ShiftAllRight(bit)
 	v402 := v361.Mul(kp4).Add(v332.Mul(kp60)).Add(rnd).ShiftAllRight(bit)
 	v403 := v371.Mul(kp62).Add(v386.Mul(kp2)).Add(rnd).ShiftAllRight(bit)
-	v404 := v372.Mul(kp30).Add(v385.Mul(kp34)).Add(rnd).ShiftAllRight(bit)
 	v405 := v373.Mul(kp46).Add(v384.Mul(kp18)).Add(rnd).ShiftAllRight(bit)
-	v406 := v374.Mul(kp14).Add(v383.Mul(kp50)).Add(rnd).ShiftAllRight(bit)
 	v407 := v375.Mul(kp54).Add(v382.Mul(kp10)).Add(rnd).ShiftAllRight(bit)
-	v408 := v376.Mul(kp22).Add(v381.Mul(kp42)).Add(rnd).ShiftAllRight(bit)
 	v409 := v377.Mul(kp38).Add(v380.Mul(kp26)).Add(rnd).ShiftAllRight(bit)
-	v410 := v378.Mul(kp6).Add(v379.Mul(kp58)).Add(rnd).ShiftAllRight(bit)
 	v411 := v379.Mul(kp6).Add(v378.Mul(kn58)).Add(rnd).ShiftAllRight(bit)
-	v412 := v380.Mul(kp38).Add(v377.Mul(kn26)).Add(rnd).ShiftAllRight(bit)
 	v413 := v381.Mul(kp22).Add(v376.Mul(kn42)).Add(rnd).ShiftAllRight(bit)
-	v414 := v382.Mul(kp54).Add(v375.Mul(kn10)).Add(rnd).ShiftAllRight(bit)
 	v415 := v383.Mul(kp14).Add(v374.Mul(kn50)).Add(rnd).ShiftAllRight(bit)
-	v416 := v384.Mul(kp46).Add(v373.Mul(kn18)).Add(rnd).ShiftAllRight(bit)
 	v417 := v385.Mul(kp30).Add(v372.Mul(kn34)).Add(rnd).ShiftAllRight(bit)
-	v418 := v386.Mul(kp62).Add(v371.Mul(kn2)).Add(rnd).ShiftAllRight(bit)
 	v419 := v331.Add(v387)
 	v420 := v331.Sub(v387)
 	v421 := v334.Sub(v388)
@@ -1409,37 +1369,21 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	v449 := v362.Sub(v402)
 	v450 := v362.Add(v402)
 	v451 := v419.Mul(kp63).Add(v450.Mul(kp1)).Add(rnd).ShiftAllRight(bit)
-	v452 := v420.Mul(kp31).Add(v449.Mul(kp33)).Add(rnd).ShiftAllRight(bit)
 	v453 := v421.Mul(kp47).Add(v448.Mul(kp17)).Add(rnd).ShiftAllRight(bit)
-	v454 := v422.Mul(kp15).Add(v447.Mul(kp49)).Add(rnd).ShiftAllRight(bit)
 	v455 := v423.Mul(kp55).Add(v446.Mul(kp9)).Add(rnd).ShiftAllRight(bit)
-	v456 := v424.Mul(kp23).Add(v445.Mul(kp41)).Add(rnd).ShiftAllRight(bit)
 	v457 := v425.Mul(kp39).Add(v444.Mul(kp25)).Add(rnd).ShiftAllRight(bit)
-	v458 := v426.Mul(kp7).Add(v443.Mul(kp57)).Add(rnd).ShiftAllRight(bit)
 	v459 := v427.Mul(kp59).Add(v442.Mul(kp5)).Add(rnd).ShiftAllRight(bit)
-	v460 := v428.Mul(kp27).Add(v441.Mul(kp37)).Add(rnd).ShiftAllRight(bit)
 	v461 := v429.Mul(kp43).Add(v440.Mul(kp21)).Add(rnd).ShiftAllRight(bit)
-	v462 := v430.Mul(kp11).Add(v439.Mul(kp53)).Add(rnd).ShiftAllRight(bit)
 	v463 := v431.Mul(kp51).Add(v438.Mul(kp13)).Add(rnd).ShiftAllRight(bit)
-	v464 := v432.Mul(kp19).Add(v437.Mul(kp45)).Add(rnd).ShiftAllRight(bit)
 	v465 := v433.Mul(kp35).Add(v436.Mul(kp29)).Add(rnd).ShiftAllRight(bit)
-	v466 := v434.Mul(kp3).Add(v435.Mul(kp61)).Add(rnd).ShiftAllRight(bit)
 	v467 := v435.Mul(kp3).Add(v434.Mul(kn61)).Add(rnd).ShiftAllRight(bit)
-	v468 := v436.Mul(kp35).Add(v433.Mul(kn29)).Add(rnd).ShiftAllRight(bit)
 	v469 := v437.Mul(kp19).Add(v432.Mul(kn45)).Add(rnd).ShiftAllRight(bit)
-	v470 := v438.Mul(kp51).Add(v431.Mul(kn13)).Add(rnd).ShiftAllRight(bit)
 	v471 := v439.Mul(kp11).Add(v430.Mul(kn53)).Add(rnd).ShiftAllRight(bit)
-	v472 := v440.Mul(kp43).Add(v429.Mul(kn21)).Add(rnd).ShiftAllRight(bit)
 	v473 := v441.Mul(kp27).Add(v428.Mul(kn37)).Add(rnd).ShiftAllRight(bit)
-	v474 := v442.Mul(kp59).Add(v427.Mul(kn5)).Add(rnd).ShiftAllRight(bit)
 	v475 := v443.Mul(kp7).Add(v426.Mul(kn57)).Add(rnd).ShiftAllRight(bit)
-	v476 := v444.Mul(kp39).Add(v425.Mul(kn25)).Add(rnd).ShiftAllRight(bit)
 	v477 := v445.Mul(kp23).Add(v424.Mul(kn41)).Add(rnd).ShiftAllRight(bit)
-	v478 := v446.Mul(kp55).Add(v423.Mul(kn9)).Add(rnd).ShiftAllRight(bit)
 	v479 := v447.Mul(kp15).Add(v422.Mul(kn49)).Add(rnd).ShiftAllRight(bit)
-	v480 := v448.Mul(kp47).Add(v421.Mul(kn17)).Add(rnd).ShiftAllRight(bit)
 	v481 := v449.Mul(kp31).Add(v420.Mul(kn33)).Add(rnd).ShiftAllRight(bit)
-	v482 := v450.Mul(kp63).Add(v419.Mul(kn1)).Add(rnd).ShiftAllRight(bit)
 	t[0] = v267
 	t[1] = v451
 	t[2] = v403
@@ -1472,36 +1416,4 @@ func fdct64V(t *[64]vec, c *[64]int32, bit uint64) {
 	t[29] = v465
 	t[30] = v417
 	t[31] = v481
-	t[32] = v268
-	t[33] = v452
-	t[34] = v404
-	t[35] = v468
-	t[36] = v364
-	t[37] = v460
-	t[38] = v412
-	t[39] = v476
-	t[40] = v312
-	t[41] = v456
-	t[42] = v408
-	t[43] = v472
-	t[44] = v368
-	t[45] = v464
-	t[46] = v416
-	t[47] = v480
-	t[48] = v270
-	t[49] = v454
-	t[50] = v406
-	t[51] = v470
-	t[52] = v366
-	t[53] = v462
-	t[54] = v414
-	t[55] = v478
-	t[56] = v314
-	t[57] = v458
-	t[58] = v410
-	t[59] = v474
-	t[60] = v370
-	t[61] = v466
-	t[62] = v418
-	t[63] = v482
 }

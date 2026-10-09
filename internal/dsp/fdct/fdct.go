@@ -125,7 +125,7 @@ func shiftUp(v int32, s uint) int32 {
 	return int32(min(max(x, -1<<31), 1<<31-1))
 }
 
-func fadst4(t *[64]int32, _ *[64]int32, bit uint) {
+func fadst4(t *[4]int32, _ *[64]int32, bit uint) {
 	sinpi := &sinpiData[bit-cosBitMin]
 	x0, x1, x2, x3 := t[0], t[1], t[2], t[3]
 	if x0|x1|x2|x3 == 0 {
@@ -156,64 +156,58 @@ func fadst4(t *[64]int32, _ *[64]int32, bit uint) {
 	t[3] = roundShift(int64(s3), bit)
 }
 
-func fidentity4(t *[64]int32, _ *[64]int32, _ uint) {
+func fidentity4(t *[4]int32, _ *[64]int32, _ uint) {
 	for i := range 4 {
 		t[i] = roundShift(int64(t[i])*newSqrt2, newSqrt2Bits)
 	}
 }
 
-func fidentity8(t *[64]int32, _ *[64]int32, _ uint) {
+func fidentity8(t *[8]int32, _ *[64]int32, _ uint) {
 	for i := range 8 {
 		t[i] *= 2
 	}
 }
 
-func fidentity16(t *[64]int32, _ *[64]int32, _ uint) {
+func fidentity16(t *[16]int32, _ *[64]int32, _ uint) {
 	for i := range 16 {
 		t[i] = roundShift(int64(t[i])*2*newSqrt2, newSqrt2Bits)
 	}
 }
 
-func fidentity32(t *[64]int32, _ *[64]int32, _ uint) {
+func fidentity32(t *[32]int32, _ *[64]int32, _ uint) {
 	for i := range 32 {
 		t[i] *= 4
 	}
 }
 
-// kernels[kind][log2n-2]; used by tests. The hot path dispatches through
-// run1D so the work arrays do not escape.
-var kernels = [3][5]func(t *[64]int32, c *[64]int32, bit uint){
-	{fdct4, fdct8, fdct16, fdct32, fdct64},
-	{fadst4, fadst8, fadst16, nil, nil},
-	{fidentity4, fidentity8, fidentity16, fidentity32, nil},
-}
-
-func run1D(kind, log2n int, t *[64]int32, c *[64]int32, bit uint) {
+// run1D applies the 1D transform kind of 2^log2n points to t in place.
+// 64-point DCTs only produce their first 32 outputs.
+func run1D(kind, log2n int, t []int32, c *[64]int32, bit uint) {
 	switch kind<<3 | log2n {
 	case kindDCT<<3 | 2:
-		fdct4(t, c, bit)
+		fdct4((*[4]int32)(t), c, bit)
 	case kindDCT<<3 | 3:
-		fdct8(t, c, bit)
+		fdct8((*[8]int32)(t), c, bit)
 	case kindDCT<<3 | 4:
-		fdct16(t, c, bit)
+		fdct16((*[16]int32)(t), c, bit)
 	case kindDCT<<3 | 5:
-		fdct32(t, c, bit)
+		fdct32((*[32]int32)(t), c, bit)
 	case kindDCT<<3 | 6:
-		fdct64(t, c, bit)
+		fdct64((*[64]int32)(t), c, bit)
 	case kindADST<<3 | 2:
-		fadst4(t, c, bit)
+		fadst4((*[4]int32)(t), c, bit)
 	case kindADST<<3 | 3:
-		fadst8(t, c, bit)
+		fadst8((*[8]int32)(t), c, bit)
 	case kindADST<<3 | 4:
-		fadst16(t, c, bit)
+		fadst16((*[16]int32)(t), c, bit)
 	case kindIdentity<<3 | 2:
-		fidentity4(t, c, bit)
+		fidentity4((*[4]int32)(t), c, bit)
 	case kindIdentity<<3 | 3:
-		fidentity8(t, c, bit)
+		fidentity8((*[8]int32)(t), c, bit)
 	case kindIdentity<<3 | 4:
-		fidentity16(t, c, bit)
+		fidentity16((*[16]int32)(t), c, bit)
 	case kindIdentity<<3 | 5:
-		fidentity32(t, c, bit)
+		fidentity32((*[32]int32)(t), c, bit)
 	default:
 		panic("fdct: invalid transform")
 	}
@@ -227,7 +221,7 @@ func run1D(kind, log2n int, t *[64]int32, c *[64]int32, bit uint) {
 // transforms is not stored. Coefficients are at libaom's pre-quantization
 // scale. Only the tw*th first entries of coeffs are written.
 func Forward(coeffs []int32, residual []int16, stride int, txSz, txType, bitDepth int) {
-	switch n := int(spec.Tx_Width[txSz]) * int(spec.Tx_Height[txSz]); {
+	switch n := int(spec.Tx_Width[txSz]) * min(int(spec.Tx_Height[txSz]), 32); {
 	case n <= 64:
 		var buf [64]int32
 		forwardBuf(buf[:], coeffs, residual, stride, txSz, txType, bitDepth)
@@ -238,7 +232,7 @@ func Forward(coeffs []int32, residual []int16, stride int, txSz, txType, bitDept
 		var buf [1024]int32
 		forwardBuf(buf[:], coeffs, residual, stride, txSz, txType, bitDepth)
 	default:
-		var buf [4096]int32
+		var buf [2048]int32
 		forwardBuf(buf[:], coeffs, residual, stride, txSz, txType, bitDepth)
 	}
 }
@@ -268,7 +262,7 @@ func forward2D(buf, coeffs []int32, residual []int16, stride int, txSz, txType i
 	s2 := uint(-sh[2])
 	rect := log2W-log2H == 1 || log2H-log2W == 1
 
-	buf = buf[:w*h]
+	buf = buf[:w*th]
 	var t [64]int32
 	_ = residual[(h-1)*stride+w-1]
 	for c := range w {
@@ -283,20 +277,20 @@ func forward2D(buf, coeffs []int32, residual []int16, stride int, txSz, txType i
 			}
 			t[r] = shiftUp(int32(residual[sr*stride+sc]), s0)
 		}
-		run1D(ck, log2H, &t, cc, cosCol)
+		run1D(ck, log2H, t[:], cc, cosCol)
 		if s1 > 0 {
-			for r := range h {
+			for r := range th {
 				t[r] = roundShift(int64(t[r]), s1)
 			}
 		}
-		for r := range h {
+		for r := range th {
 			buf[r*w+c] = t[r]
 		}
 	}
 	_ = coeffs[th*tw-1]
 	for r := range th {
 		copy(t[:w], buf[r*w:r*w+w])
-		run1D(rk, log2W, &t, cr, cosRow)
+		run1D(rk, log2W, t[:], cr, cosRow)
 		out := coeffs[r*tw : r*tw+tw]
 		for c := range tw {
 			v := t[c]
