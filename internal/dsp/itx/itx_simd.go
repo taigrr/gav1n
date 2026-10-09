@@ -19,8 +19,8 @@ func inverse2DSIMD(res, coeffs []int32, txSz, rk, ck, bitDepth int) bool {
 	w, h := 1<<log2W, 1<<log2H
 	tw, th := min(w, 32), min(h, 32)
 	rowShift := uint64(spec.Transform_Row_Shift[txSz])
-	rowFn := vkernels[rk][log2W]
-	colFn := vkernels[ck][log2H]
+	// runVKernel dispatches with direct calls: calling through the
+	// vkernels table would move t (1-2 KiB) to the heap on every call.
 	rmax := int32(1)<<(bitDepth+7) - 1
 	cmax := int32(1)<<(max(bitDepth+6, 16)-1) - 1
 	rect := log2W-log2H == 1 || log2H-log2W == 1
@@ -62,7 +62,7 @@ func inverse2DSIMD(res, coeffs []int32, txSz, rk, ck, bitDepth int) bool {
 				t[j] = t[j].Mul(k2896).Add(k2048).ShiftAllRight(12)
 			}
 		}
-		rowFn(&t, rlo, rhi)
+		runVKernel(rk, log2W, &t, rlo, rhi)
 		for j := range w {
 			t[j].Add(rrnd).ShiftAllRight(rowShift).Max(clo).Min(chi).StoreArray(&tmp)
 			for l := range n {
@@ -82,7 +82,7 @@ func inverse2DSIMD(res, coeffs []int32, txSz, rk, ck, bitDepth int) bool {
 				t[i], _ = loadPart(res[i*w+j0 : i*w+w])
 			}
 		}
-		colFn(&t, clo, chi)
+		runVKernel(ck, log2H, &t, clo, chi)
 		if w >= lanes {
 			for i := range h {
 				t[i].Add(k8).ShiftAllRight(4).Store(res[i*w+j0:])

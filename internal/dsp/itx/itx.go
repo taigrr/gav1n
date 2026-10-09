@@ -212,8 +212,9 @@ func inverse2D(res []int32, coeffs []int32, txSz, txType, bitDepth int) {
 	w, h := 1<<log2W, 1<<log2H
 	tw, th := min(w, 32), min(h, 32)
 	rowShift := uint(spec.Transform_Row_Shift[txSz])
-	rowFn := kernels[rk][log2W]
-	colFn := kernels[ck][log2H]
+	// Kernels are called through runKernel (a switch of direct calls)
+	// rather than the kernels function table: an indirect call makes the
+	// scratch array escape to the heap on every invocation.
 	rmax := 1<<(bitDepth+7) - 1
 	cr := max(bitDepth+6, 16)
 	cmax := 1<<(cr-1) - 1
@@ -243,7 +244,7 @@ func inverse2D(res []int32, coeffs []int32, txSz, txType, bitDepth int) {
 		}
 		clear(row)
 		clear(t[tw:w])
-		rowFn(&t, -rmax-1, rmax)
+		runKernel(rk, log2W, &t, -rmax-1, rmax)
 		out := res[i*w : i*w+w]
 		for j := range out {
 			out[j] = int32(min(max(round2(t[j], rowShift), -cmax-1), cmax))
@@ -253,9 +254,49 @@ func inverse2D(res []int32, coeffs []int32, txSz, txType, bitDepth int) {
 		for i := range h {
 			t[i] = int(res[i*w+j])
 		}
-		colFn(&t, -cmax-1, cmax)
+		runKernel(ck, log2H, &t, -cmax-1, cmax)
 		for i := range h {
 			res[i*w+j] = int32(round2(t[i], 4))
+		}
+	}
+}
+
+// runKernel invokes kernels[kind][log2] with direct calls so that t does not
+// escape.
+func runKernel(kind, log2 int, t *[64]int, lo, hi int) {
+	switch kind {
+	case 0:
+		switch log2 {
+		case 2:
+			dct4(t, lo, hi)
+		case 3:
+			dct8(t, lo, hi)
+		case 4:
+			dct16(t, lo, hi)
+		case 5:
+			dct32(t, lo, hi)
+		default:
+			dct64(t, lo, hi)
+		}
+	case 1:
+		switch log2 {
+		case 2:
+			adst4(t, lo, hi)
+		case 3:
+			adst8(t, lo, hi)
+		default:
+			adst16(t, lo, hi)
+		}
+	default:
+		switch log2 {
+		case 2:
+			identity4(t, lo, hi)
+		case 3:
+			identity8(t, lo, hi)
+		case 4:
+			identity16(t, lo, hi)
+		default:
+			identity32(t, lo, hi)
 		}
 	}
 }
