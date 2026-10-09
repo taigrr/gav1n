@@ -16,6 +16,7 @@ type dpbSlot struct {
 	disp    int  // display index of the frame
 	key     bool // key frame (kept as golden)
 	pending bool // hidden frame not yet shown
+	golden  bool // low-delay golden frame (kept like a key frame)
 }
 
 type queuedPic struct {
@@ -370,7 +371,7 @@ func (e *Encoder) selectRefs(fp *frameParams, d int) {
 		}
 		if s.disp < d {
 			past = append(past, cand{i, s.disp})
-			if s.key && (golden < 0 || s.disp > g.dpb[golden].disp) {
+			if (s.key || s.golden) && (golden < 0 || s.disp > g.dpb[golden].disp) {
 				golden = i
 			}
 		} else if s.disp > d {
@@ -399,11 +400,18 @@ func (e *Encoder) selectRefs(fp *frameParams, d int) {
 	fp.activeRefs = fp.activeRefs[:0]
 	used := map[int]bool{}
 	wanted := []int{spec.LAST_FRAME, spec.BWDREF_FRAME, spec.ALTREF_FRAME, spec.GOLDEN_FRAME, spec.LAST2_FRAME}
+	if len(fut) == 0 {
+		wanted = []int{spec.LAST_FRAME, spec.GOLDEN_FRAME, spec.LAST2_FRAME, spec.LAST3_FRAME}
+	}
 	switch {
-	case e.cfg.Speed >= 9:
+	case nRefsOverride > 0:
+		wanted = wanted[:min(nRefsOverride, len(wanted))]
+	case e.cfg.Speed >= 10:
 		wanted = wanted[:2]
-	case e.cfg.Speed >= 6:
+	case e.cfg.Speed >= 9:
 		wanted = wanted[:3]
+	case e.cfg.Speed >= 8:
+		wanted = wanted[:4]
 	}
 	for _, r := range wanted {
 		s := refs[r-spec.LAST_FRAME]
@@ -437,7 +445,7 @@ func (e *Encoder) pickRefreshSlot(d int) int {
 	// frames; evict the oldest remaining.
 	newestKey := -1
 	for i, s := range g.dpb {
-		if s.key && (newestKey < 0 || s.disp > g.dpb[newestKey].disp) {
+		if (s.key || s.golden) && (newestKey < 0 || s.disp > g.dpb[newestKey].disp) {
 			newestKey = i
 		}
 	}
@@ -487,13 +495,20 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	case show && e.gopSize() > 1 && layer >= 2:
 		kind = rcLeaf
 	}
+	golden := !key && e.gopSize() <= 1 && (d-g.lastKey)%16 == 0
 	if e.gopSize() <= 1 && !key {
 		layer = 1
+		if golden {
+			kind = rcGolden
+		}
 	}
 	if e.rc != nil {
 		fp.baseQIdx = e.rc.frameQ(kind, layer, 0)
 	} else {
 		fp.baseQIdx = e.layerQ(key, layer)
+	}
+	if golden && e.rc == nil && fp.baseQIdx > 0 {
+		fp.baseQIdx = max(fp.baseQIdx-fp.baseQIdx*goldenQPercent/100, 1)
 	}
 	if fp.baseQIdx > 0 && key && e.keyTPL {
 		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
@@ -538,7 +553,7 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	// DPB bookkeeping
 	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
 		if fp.refreshFlags&(1<<uint(i)) != 0 {
-			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show}
+			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show, golden: golden}
 		}
 	}
 	if key {
@@ -649,4 +664,19 @@ var keyTPLScale = func() int {
 		return n
 	}
 	return 100
+}()
+
+var goldenQPercent = func() int {
+	if v := os.Getenv("GAV1N_GOLDENQ"); v != "" {
+		n := 12
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
+	return 12
+}()
+
+var nRefsOverride = func() int {
+	n := 0
+	fmt.Sscanf(os.Getenv("GAV1N_NREFS"), "%d", &n)
+	return n
 }()
