@@ -3,6 +3,7 @@ package encoder
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"time"
 
@@ -224,22 +225,26 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 		}
 	}
 	stageTimes[4] += time.Since(tt)
+	jobs := make([]*frameJob, 0, len(plan))
 	for _, st := range plan {
 		it := &q[st.idx]
+		e.qDelta = st.qDelta
 		switch {
 		case st.show:
-			out = append(out, e.showExisting(it.pts, it.disp))
+			jobs = append(jobs, e.planShowExisting(it.pts, it.disp))
 		case st.hidden:
-			e.qDelta = st.qDelta
-			if _, err := e.codeFrame(pics[st.idx], 0, it.disp, false, false, st.layer); err != nil {
-				return nil, err
-			}
+			jobs = append(jobs, e.planFrame(pics[st.idx], 0, it.disp, false, false, st.layer))
 		default:
-			e.qDelta = st.qDelta
-			pk, err := e.codeFrame(pics[st.idx], it.pts, it.disp, false, true, st.layer)
-			if err != nil {
-				return nil, err
-			}
+			jobs = append(jobs, e.planFrame(pics[st.idx], it.pts, it.disp, false, true, st.layer))
+		}
+	}
+	e.runJobs(jobs)
+	for _, j := range jobs {
+		pk, err := e.assembleJob(j)
+		if err != nil {
+			return nil, err
+		}
+		if j.show || j.existing {
 			out = append(out, pk)
 		}
 	}
@@ -482,10 +487,37 @@ func (e *Encoder) baseFrameParams(d int) *frameParams {
 	return fp
 }
 
+// frameJob is one planned frame (coded or show_existing).
+type frameJob struct {
+	pic       *Picture
+	pts       int64
+	d         int
+	key, show bool
+	existing  bool // show_existing_frame
+	slot      int  // show_existing slot
+	layer     int
+	kind      rcFrameKind
+	fp        *frameParams
+	existRef  any // ref shown by show_existing (KeepRecon)
+	payload   []byte
+	recon     [3][]uint16
+	err       error
+	done      chan struct{}
+}
+
 func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
+	j := e.planFrame(pic, pts, d, key, show, layer)
+	e.runJob(e.core, j)
+	return e.assembleJob(j)
+}
+
+// planFrame decides all frame parameters (q, references, DPB updates) of
+// the next frame in coding order without encoding it.
+func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, layer int) *frameJob {
 	g := &e.gop
 	fp := e.baseFrameParams(d)
 	fp.showFrame = show
+	fp.allowSC = e.decideScreen(pic, key)
 	kind := rcInter
 	switch {
 	case key:
@@ -539,24 +571,63 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.skipModePres = fp.skipModeAllowed(&e.seq) && e.cfg.Speed >= 0
 		slot := e.pickRefreshSlot(d)
 		fp.refreshFlags = 1 << uint(slot)
+		if kind == rcLeaf && noLeafRefs {
+			fp.refreshFlags = 0
+		}
 	}
-	payload, err := e.core.encode(pic, fp)
-	if err != nil {
-		return Packet{}, err
+	// reference handles seen by this frame, and the handle it produces
+	fp.refPics = e.dpbRefs
+	if fp.refreshFlags != 0 {
+		fp.outRef = e.core.newRef()
 	}
-	if e.rc != nil {
-		e.rc.update(kind, fp.baseQIdx, len(payload), show)
-	}
-	if os.Getenv("GAV1N_FRAMEDBG") != "" {
-		fmt.Fprintf(os.Stderr, "frame disp %d layer %d show %v q %d bytes %d\n", d, layer, show, fp.baseQIdx, len(payload))
-	}
-	// DPB bookkeeping
 	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
 		if fp.refreshFlags&(1<<uint(i)) != 0 {
 			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show, golden: golden}
+			e.dpbRefs[i] = fp.outRef
 		}
 	}
-	if key {
+	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp,
+		done: make(chan struct{})}
+}
+
+// runJob encodes a planned frame on core.
+func (e *Encoder) runJob(core frameCore, j *frameJob) {
+	defer close(j.done)
+	if j.existing {
+		if e.cfg.KeepRecon {
+			for p := 0; p < e.seq.numPlanes; p++ {
+				j.recon[p] = core.refReconPlane(j.existRef, p)
+			}
+		}
+		return
+	}
+	j.payload, j.err = core.encode(j.pic, j.fp)
+	if j.err == nil && j.show && e.cfg.KeepRecon {
+		for p := 0; p < e.seq.numPlanes; p++ {
+			j.recon[p], _, _ = core.reconPlane(p)
+		}
+	}
+}
+
+// assembleJob appends a finished job to the temporal unit in coding order
+// and returns the packet when the TU is complete.
+func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
+	<-j.done
+	if j.err != nil {
+		return Packet{}, j.err
+	}
+	g := &e.gop
+	if j.existing {
+		return e.emitShowExisting(j), nil
+	}
+	payload := j.payload
+	if e.rc != nil {
+		e.rc.update(j.kind, j.fp.baseQIdx, len(payload), j.show)
+	}
+	if os.Getenv("GAV1N_FRAMEDBG") != "" {
+		fmt.Fprintf(os.Stderr, "frame disp %d layer %d show %v q %d bytes %d lf %v cdef %d %d %v %v refs %v\n", j.d, j.layer, j.show, j.fp.baseQIdx, len(payload), j.fp.lfLevel, j.fp.cdefDamping, j.fp.cdefBits, j.fp.cdefY, j.fp.cdefUV, j.fp.refFrameIdx)
+	}
+	if j.key {
 		g.tu = writeOBU(g.tu[:0], obuTemporalDelimiter, nil)
 		g.tu = append(g.tu, e.SequenceHeader()...)
 	} else if len(g.tu) == 0 {
@@ -564,23 +635,26 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	g.tu = writeOBU(g.tu, obuFrame, payload)
 	e.frameNum++
-	if !show {
+	if !j.show {
 		return Packet{}, nil
 	}
 	if e.cfg.KeepRecon {
-		var r [3][]uint16
-		for p := 0; p < e.seq.numPlanes; p++ {
-			r[p], _, _ = e.core.reconPlane(p)
-		}
-		g.recon = append(g.recon, r)
+		g.recon = append(g.recon, j.recon)
 	}
-	pk := Packet{Data: g.tu, PTS: pts, Keyframe: key}
+	pk := Packet{Data: g.tu, PTS: j.pts, Keyframe: j.key}
 	g.tu = nil
 	return pk, nil
 }
 
 // showExisting emits a show_existing_frame for the hidden frame at disp.
 func (e *Encoder) showExisting(pts int64, d int) Packet {
+	j := e.planShowExisting(pts, d)
+	e.runJob(e.core, j)
+	pk, _ := e.assembleJob(j)
+	return pk
+}
+
+func (e *Encoder) planShowExisting(pts int64, d int) *frameJob {
 	g := &e.gop
 	slot := -1
 	for i, s := range g.dpb {
@@ -589,9 +663,14 @@ func (e *Encoder) showExisting(pts int64, d int) Packet {
 		}
 	}
 	g.dpb[slot].pending = false
+	return &frameJob{existing: true, slot: slot, pts: pts, d: d, existRef: e.dpbRefs[slot], done: make(chan struct{})}
+}
+
+func (e *Encoder) emitShowExisting(j *frameJob) Packet {
+	g := &e.gop
 	w := bitio.NewWriter()
 	w.Bit(1) // show_existing_frame
-	w.F(slot, 3)
+	w.F(j.slot, 3)
 	w.TrailingBits()
 	if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
@@ -601,13 +680,9 @@ func (e *Encoder) showExisting(pts int64, d int) Packet {
 		e.rc.showExisting(len(w.Bytes()) + 2)
 	}
 	if e.cfg.KeepRecon {
-		var r [3][]uint16
-		for p := 0; p < e.seq.numPlanes; p++ {
-			r[p] = e.core.slotPlane(slot, p)
-		}
-		g.recon = append(g.recon, r)
+		g.recon = append(g.recon, j.recon)
 	}
-	pk := Packet{Data: g.tu, PTS: pts}
+	pk := Packet{Data: g.tu, PTS: j.pts}
 	g.tu = nil
 	return pk
 }
@@ -680,3 +755,70 @@ var nRefsOverride = func() int {
 	fmt.Sscanf(os.Getenv("GAV1N_NREFS"), "%d", &n)
 	return n
 }()
+
+var noLeafRefs = os.Getenv("GAV1N_LEAFREF") == ""
+
+// frameThreads is the number of frames encoded concurrently.
+func (e *Encoder) frameThreads() int {
+	if e.rc != nil || e.gopSize() <= 1 {
+		return 1
+	}
+	th := e.cfg.Threads
+	if th <= 0 {
+		th = runtime.GOMAXPROCS(0)
+	}
+	if v := os.Getenv("GAV1N_FRAMETHREADS"); v != "" {
+		n := 1
+		fmt.Sscanf(v, "%d", &n)
+		return max(n, 1)
+	}
+	limit := 4
+	if e.cfg.Width*e.cfg.Height >= 1280*720 {
+		limit = 2
+	}
+	return min(max(th/4, 1), limit)
+}
+
+// runJobs encodes planned jobs, concurrently when frame threading is on.
+// Jobs are dispatched in coding order, so every job's references are
+// either finished or held by a running job (no deadlock).
+func (e *Encoder) runJobs(jobs []*frameJob) {
+	nf := e.frameThreads()
+	if nf <= 1 {
+		for _, j := range jobs {
+			e.runJob(e.core, j)
+		}
+		return
+	}
+	for len(e.cores) < nf {
+		if len(e.cores) == 0 {
+			e.cores = append(e.cores, e.core)
+			continue
+		}
+		e.cores = append(e.cores, e.newCoreSameType())
+	}
+	th := e.cfg.Threads
+	if th <= 0 {
+		th = runtime.GOMAXPROCS(0)
+	}
+	for _, c := range e.cores[:nf] {
+		c.setThreads(max(th/nf, 1))
+	}
+	free := make(chan frameCore, nf)
+	for _, c := range e.cores[:nf] {
+		free <- c
+	}
+	for _, j := range jobs {
+		c := <-free
+		go func(c frameCore, j *frameJob) {
+			e.runJob(c, j)
+			free <- c
+		}(c, j)
+	}
+	for range nf {
+		<-free
+	}
+	for _, c := range e.cores[:nf] {
+		c.setThreads(th)
+	}
+}

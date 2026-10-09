@@ -1,6 +1,7 @@
 package encoder
 
 import (
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"math"
 
 	"github.com/taigrr/gav1n/internal/spec"
@@ -255,6 +256,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	if fe.fp.referenceSel && min(g.bw4, g.bh4) >= 2 && fe.sp.compound {
 		for _, r0 := range fe.activeRefs {
 			if r0 >= spec.BWDREF_FRAME {
+				continue
+			}
+			if fe.sp.compoundLastOnly && r0 != spec.LAST_FRAME {
 				continue
 			}
 			for _, r1 := range fe.activeRefs {
@@ -628,10 +632,15 @@ func (fe *frameEnc[P]) pruneInterCands(g *blockGeom, r, c, bsize int, cands []in
 			refFrame: cd.refs, yMode: cd.mode, refMvIdx: cd.refMvIdx, mv: cd.m,
 			interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}}
 		blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
-		fe.storeInterMI(&blk, blk.txSize)
-		fe.interPredictPlane(g, 0)
-		rp := &fe.rec[0]
-		sse := fe.sseClip(0, x, y, w, h, rp.pix[y*rp.stride+x:], rp.stride)
+		var sse int64
+		if fe.sp.fastPrune && cd.refs[1] <= spec.INTRA_FRAME {
+			sse = fe.fullpelSSE(x, y, w, h, cd.refs[0], cd.m[0])
+		} else {
+			fe.storeInterMI(&blk, blk.txSize)
+			fe.interPredictPlane(g, 0)
+			rp := &fe.rec[0]
+			sse = fe.sseClip(0, x, y, w, h, rp.pix[y*rp.stride+x:], rp.stride)
+		}
 		j := fe.modelRD(sse, npix, fe.acQ[0]) + fe.lambda*int64(fe.interModeRate(&blk, cd.st, n))
 		if len(sc) < cap(sc) {
 			sc = append(sc, scored{cd, j})
@@ -700,4 +709,22 @@ func (fe *frameEnc[P]) writeInterpFilter(s *sink, c *CDFContext, blk *blockInfo)
 		ctx := fe.grid.interpFilterCtx(blk.miRow, blk.miCol, dir, blk.refFrame)
 		s.symbol(blk.interp[dir], c.InterpFilter[ctx][:])
 	}
+}
+
+// fullpelSSE is the luma SSE of the block predicted at the nearest
+// full-pel position (cheap ranking estimate, no interpolation).
+func (fe *frameEnc[P]) fullpelSSE(x, y, w, h, ref int, m mv) int64 {
+	rp := fe.refs[fe.fp.refFrameIdx[ref-spec.LAST_FRAME]]
+	w = min(w, fe.visW[0]-x)
+	h = min(h, fe.visH[0]-y)
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	dx := int((m[1] + 4) >> 3)
+	dy := int((m[0] + 4) >> 3)
+	ox := min(max(x+dx, -meBorder), fe.visW[0]+meBorder-w) + meBorder
+	oy := min(max(y+dy, -meBorder), fe.visH[0]+meBorder-h) + meBorder
+	pr := &rp.padY
+	s := &fe.src[0]
+	return encdsp.SSE(s.pix[y*s.stride+x:], s.stride, pr.pix[oy*pr.stride+ox:], pr.stride, w, h)
 }

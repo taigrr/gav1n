@@ -13,6 +13,7 @@ const meBorder = 192
 
 // refPic is a reconstructed reference frame.
 type refPic[P pixel.Pixel] struct {
+	done       chan struct{} // closed once the frame is reconstructed
 	planes     [3]planeBuf[P]
 	padY       planeBuf[P] // luma padded by meBorder for motion search
 	orderHint  int
@@ -342,6 +343,10 @@ func (fe *frameEnc[P]) setupRefs(fp *frameParams, frameCDF *CDFContext) {
 	if len(fe.txTypes) != fe.miRows*fe.miCols {
 		fe.txTypes = make([]uint8, fe.miRows*fe.miCols)
 	}
+	clear(fe.txTypes)
+	for i := range fe.part {
+		clear(fe.part[i])
+	}
 	fe.activeRefs = fe.activeRefs[:0]
 	if fp.frameIsIntra {
 		return
@@ -372,8 +377,34 @@ func (fe *frameEnc[P]) setupRefs(fp *frameParams, frameCDF *CDFContext) {
 	}
 }
 
-func (fe *frameEnc[P]) slotPlane(slot, p int) []uint16 {
-	pb := &fe.refs[slot].planes[p]
+// updateRefs stores the reconstructed frame into the refreshed slots.
+func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
+	if fp.outRef == nil {
+		return
+	}
+	shared := fp.outRef.(*refPic[P])
+	fe.makeRef(shared)
+	shared.orderHint = fp.orderHint
+	shared.frameType = fp.frameType
+	if fp.frameIsIntra {
+		fe.mvp = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols,
+			orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
+	}
+	shared.motion = fe.mvp.storeMotion(fp.frameType)
+	if fp.disableEndUpd || fp.disableCDFUpd {
+		shared.cdf = *frameCDF
+	} else {
+		shared.cdf = fe.endCDF
+	}
+	close(shared.done)
+}
+
+func (fe *frameEnc[P]) newRef() any { return &refPic[P]{done: make(chan struct{})} }
+
+func (fe *frameEnc[P]) refReconPlane(ref any, p int) []uint16 {
+	r := ref.(*refPic[P])
+	<-r.done
+	pb := &r.planes[p]
 	w, h := fe.visW[p], fe.visH[p]
 	out := make([]uint16, w*h)
 	for y := 0; y < h; y++ {
@@ -382,50 +413,4 @@ func (fe *frameEnc[P]) slotPlane(slot, p int) []uint16 {
 		}
 	}
 	return out
-}
-
-// updateRefs stores the reconstructed frame into the refreshed slots.
-func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
-	var shared *refPic[P]
-	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
-		if fp.refreshFlags&(1<<uint(i)) == 0 {
-			continue
-		}
-		if shared == nil {
-			shared = fe.freeRef()
-			fe.makeRef(shared)
-			shared.orderHint = fp.orderHint
-			shared.frameType = fp.frameType
-			if fp.frameIsIntra {
-				fe.mvp = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols,
-					orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
-			}
-			shared.motion = fe.mvp.storeMotion(fp.frameType)
-			if fp.disableEndUpd || fp.disableCDFUpd {
-				shared.cdf = *frameCDF
-			} else {
-				shared.cdf = fe.endCDF
-			}
-		}
-		fe.refs[i] = shared
-	}
-}
-
-// freeRef returns a refPic not referenced by any slot (reusing buffers).
-func (fe *frameEnc[P]) freeRef() *refPic[P] {
-	for _, r := range fe.refPool {
-		used := false
-		for _, s := range fe.refs {
-			if s == r {
-				used = true
-				break
-			}
-		}
-		if !used {
-			return r
-		}
-	}
-	r := &refPic[P]{}
-	fe.refPool = append(fe.refPool, r)
-	return r
 }

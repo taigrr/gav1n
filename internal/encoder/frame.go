@@ -116,8 +116,7 @@ type frameEnc[P pixel.Pixel] struct {
 	threads       int
 
 	// screen content tools (palette.go, screen.go)
-	pal      paletteScratch
-	screenOn bool
+	pal paletteScratch
 }
 
 func (fe *frameEnc[P]) bd(plane, y, x int) *bool {

@@ -14,34 +14,37 @@ import (
 
 // speedCfg selects the search effort.
 type speedCfg struct {
-	minBsize        int  // smallest square block size searched
-	maxBsize        int  // largest block size coded with PARTITION_NONE
-	rect            bool // HORZ/VERT partitions
-	txTypes         int  // 0: DCT only, 1: reduced set, 2: all
-	txDepth         int  // max tx split depth searched
-	angles          bool // angle delta search
-	cfl             bool
-	filterIntra     bool
-	lumaModes       []int
-	uvModes         []int
-	modePrune       int // keep this many luma modes after a SATD pre-pass (0 = all)
-	rdoq            bool
-	noLoopFilter    bool
-	cdefSpeed       int
-	meRange         int
-	subpelSteps     int
-	interTxSplit    int
-	skipIntraIfSkip bool
-	skipDupNew      bool
-	compound        bool
-	pruneTxZero     bool
-	interFullRD     int
-	intraPrune      bool
-	lateSubpel      bool
-	lateTxType      bool
-	rectPrune       bool
-	skipSplitIfSkip bool
-	interpSearch    bool
+	minBsize         int  // smallest square block size searched
+	maxBsize         int  // largest block size coded with PARTITION_NONE
+	rect             bool // HORZ/VERT partitions
+	txTypes          int  // 0: DCT only, 1: reduced set, 2: all
+	txDepth          int  // max tx split depth searched
+	angles           bool // angle delta search
+	cfl              bool
+	filterIntra      bool
+	lumaModes        []int
+	uvModes          []int
+	modePrune        int // keep this many luma modes after a SATD pre-pass (0 = all)
+	rdoq             bool
+	noLoopFilter     bool
+	cdefSpeed        int
+	meRange          int
+	subpelSteps      int
+	interTxSplit     int
+	skipIntraIfSkip  bool
+	skipDupNew       bool
+	compound         bool
+	pruneTxZero      bool
+	interFullRD      int
+	intraPrune       bool
+	lateSubpel       bool
+	lateTxType       bool
+	rectPrune        bool
+	skipSplitIfSkip  bool
+	interpSearch     bool
+	compoundLastOnly bool
+	txKeep           int
+	fastPrune        bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -115,6 +118,11 @@ func speedPreset(speed int) *speedCfg {
 		s.intraPrune = true
 		s.lateTxType = speed >= 9
 		s.skipSplitIfSkip = speed >= 9
+		s.compoundLastOnly = true
+		if speed >= 9 {
+			s.txKeep = 2
+			s.fastPrune = true
+		}
 	}
 	if speed >= 9 {
 		s.meRange = 4
@@ -150,6 +158,12 @@ func speedPreset(speed int) *speedCfg {
 				s.rectPrune = n != 0
 			case "skipsplit":
 				s.skipSplitIfSkip = n != 0
+			case "fastprune":
+				s.fastPrune = n != 0
+			case "txkeep":
+				s.txKeep = n
+			case "complast":
+				s.compoundLastOnly = n != 0
 			case "interp":
 				s.interpSearch = n != 0
 			case "latetx":
@@ -289,6 +303,37 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		nt = 1
 	}
 	dcQ, acQ := fe.dcQ[plane], fe.acQ[plane]
+	if k := fe.sp.txKeep; k > 0 && nt > k && !fe.lossless {
+		// rank transform types by coefficient L1 norm (sparsity proxy)
+		var score [16]int64
+		coefs := fe.coefBuf[:n]
+		for i, t := range types[:nt] {
+			fdct.Forward(coefs, resid, w, txSz, t, fe.bitDepth)
+			var l1 int64
+			for _, c := range coefs {
+				if c < 0 {
+					c = -c
+				}
+				l1 += int64(c)
+			}
+			score[i] = l1
+		}
+		for i := 1; i < nt; i++ {
+			for j := i; j > 0 && score[j] < score[j-1]; j-- {
+				score[j], score[j-1] = score[j-1], score[j]
+				types[j], types[j-1] = types[j-1], types[j]
+			}
+		}
+		// keep DCT_DCT available as a safe default
+		hasDCT := false
+		for _, t := range types[:k] {
+			hasDCT = hasDCT || t == spec.DCT_DCT
+		}
+		if !hasDCT {
+			types[k-1] = spec.DCT_DCT
+		}
+		nt = k
+	}
 	for ti, txType := range types[:nt] {
 		if ti > 0 && fe.sp.pruneTxZero && bestEob == 0 {
 			break

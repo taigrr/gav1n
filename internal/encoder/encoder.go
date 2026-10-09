@@ -77,6 +77,7 @@ type Encoder struct {
 	seq      seqParams
 	core     frameCore
 	frameNum int
+	screenOn bool // allow_screen_content_tools decided at the last key frame
 
 	gop       gopState
 	rcQ       func(key bool, layer int) int
@@ -84,12 +85,23 @@ type Encoder struct {
 	qDelta    int
 	tplActive bool
 	keyTPL    bool
+	dpbRefs   [8]any
+	cores     []frameCore
 }
 
 type frameCore interface {
 	encode(pic *Picture, fp *frameParams) ([]byte, error)
 	reconPlane(p int) ([]uint16, int, int)
-	slotPlane(slot, p int) []uint16
+	refReconPlane(ref any, p int) []uint16
+	newRef() any
+	setThreads(n int)
+}
+
+func (e *Encoder) newCoreSameType() frameCore {
+	if e.cfg.BitDepth == 8 {
+		return newCore[uint8](e)
+	}
+	return newCore[uint16](e)
 }
 
 // New returns an encoder for cfg.
@@ -326,6 +338,18 @@ func (fe *frameEnc[P]) setTile(fp *frameParams, tr, tc int) {
 func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	if err := fe.loadSource(pic); err != nil {
 		return nil, err
+	}
+	for i, r := range fp.refPics {
+		if r == nil {
+			fe.refs[i] = nil
+			continue
+		}
+		fe.refs[i] = r.(*refPic[P])
+	}
+	if !fp.frameIsIntra {
+		for _, i := range fp.refFrameIdx {
+			<-fe.refs[i].done
+		}
 	}
 	fe.setupFrame(fp)
 	fe.stackUsed = 0

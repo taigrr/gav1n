@@ -139,11 +139,7 @@ func TestScreenDetect(t *testing.T) {
 		tp   *testPic
 		want bool
 	}{{sc, true}, {nat, false}} {
-		fe := newCore[uint8](&Encoder{cfg: Config{Width: 128, Height: 96, BitDepth: 8, SubX: 1, SubY: 1}, seq: seqParams{subX: 1, subY: 1, numPlanes: 3}})
-		if err := fe.loadSource(&c.tp.pic); err != nil {
-			t.Fatal(err)
-		}
-		if got := fe.detectScreenContent(); got != c.want {
+		if got := detectScreenContent(&c.tp.pic, 128, 96, 8); got != c.want {
 			t.Errorf("detectScreenContent = %v, want %v", got, c.want)
 		}
 	}

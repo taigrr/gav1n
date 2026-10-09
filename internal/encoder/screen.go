@@ -1,10 +1,6 @@
 package encoder
 
-import (
-	"os"
-
-	"github.com/taigrr/gav1n/internal/spec"
-)
+import "os"
 
 // screenMode overrides the screen content decision: 0 = auto, 1 = force
 // on, -1 = off (GAV1N_SCREEN=1/0).
@@ -24,15 +20,19 @@ const (
 )
 
 // detectScreenContent mirrors libaom's av1_set_screen_content_options: the
-// frame is screen content when 16x16 luma blocks with 2..4 distinct values
-// cover more than 10% of the picture.
-func (fe *frameEnc[P]) detectScreenContent() bool {
-	src := &fe.src[0]
-	w, h := fe.visW[0], fe.visH[0]
+// picture is screen content when 16x16 luma blocks with 2..4 distinct values
+// cover more than 10% of it.
+func detectScreenContent(pic *Picture, w, h, bitDepth int) bool {
+	st := pic.Stride[0]
 	counts := 0
 	for y := 0; y+screenBlk <= h; y += screenBlk {
 		for x := 0; x+screenBlk <= w; x += screenBlk {
-			n := countColorsUpTo(src.pix[y*src.stride+x:], src.stride, screenColorThresh+1)
+			var n int
+			if bitDepth == 8 {
+				n = countColorsUpTo(pic.Pix8[0][y*st+x:], st, screenColorThresh+1)
+			} else {
+				n = countColorsUpTo(pic.Pix16[0][y*st+x:], st, screenColorThresh+1)
+			}
 			if n > 1 && n <= screenColorThresh {
 				counts++
 			}
@@ -64,20 +64,24 @@ func countColorsUpTo[P interface{ ~uint8 | ~uint16 }](pix []P, stride, limit int
 	return n
 }
 
-// setupScreen decides allow_screen_content_tools (per key frame, kept for
-// the following frames) and configures the frame for it.
-func (fe *frameEnc[P]) setupScreen(fp *frameParams) {
-	if fp.frameType == spec.KEY_FRAME {
+// decideScreen updates the encoder-level screen content decision on key
+// frames and returns allow_screen_content_tools for the frame.
+func (e *Encoder) decideScreen(pic *Picture, key bool) bool {
+	if key {
 		switch screenMode {
 		case 1:
-			fe.screenOn = true
+			e.screenOn = true
 		case -1:
-			fe.screenOn = false
+			e.screenOn = false
 		default:
-			fe.screenOn = fe.detectScreenContent()
+			e.screenOn = detectScreenContent(pic, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth)
 		}
 	}
-	fp.allowSC = fe.screenOn
+	return e.screenOn
+}
+
+// setupScreen configures the frame for fp.allowSC.
+func (fe *frameEnc[P]) setupScreen(fp *frameParams) {
 	fe.cfg.allowSC = fp.allowSC
 	fe.cfg.bitDepth = fe.bitDepth
 }

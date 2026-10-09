@@ -245,3 +245,5 @@ func (fe *frameEnc[P]) searchTiles(fp *frameParams, frameCDF *CDFContext) {
 	wg.Wait()
 	fe.mergeResults(results)
 }
+
+func (fe *frameEnc[P]) setThreads(n int) { fe.threads = n }

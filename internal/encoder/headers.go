@@ -185,6 +185,8 @@ type frameParams struct {
 	lrUnitShift    int
 	lrUVShift      int
 	activeRefs     []int
+	refPics        [spec.NUM_REF_FRAMES]any // reference handles (*refPic[P])
+	outRef         any                      // handle produced by this frame (nil if no refresh)
 
 	// derived
 	miCols, miRows int

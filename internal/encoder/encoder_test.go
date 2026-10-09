@@ -531,3 +531,50 @@ func TestRowMTDeterministic(t *testing.T) {
 		t.Fatalf("row-MT output differs from single-threaded (%d vs %d bytes)", len(outs[0]), len(outs[1]))
 	}
 }
+
+func TestFrameParallelDeterministic(t *testing.T) {
+	w, h := 160, 128
+	base := synthPicture(w, h, 8, 1, 1, false, 13)
+	var outs [][]byte
+	for _, ft := range []string{"1", "3"} {
+		t.Setenv("GAV1N_FRAMETHREADS", ft)
+		enc, err := New(Config{Width: w, Height: h, BitDepth: 8, SubX: 1, SubY: 1, Speed: 8, QIndex: 100,
+			GopSize: 8, Threads: 6, KeepRecon: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []byte
+		var tus [][]byte
+		for i := 0; i < 12; i++ {
+			tp := shiftedPicture(base, i, i)
+			pks, err := enc.Encode(&tp.pic, int64(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pk := range pks {
+				all = append(all, pk.Data...)
+				tus = append(tus, pk.Data)
+			}
+		}
+		pks, _ := enc.Flush()
+		for _, pk := range pks {
+			all = append(all, pk.Data...)
+			tus = append(tus, pk.Data)
+		}
+		recons := enc.ReconFrames()
+		dec := decodeOurs(t, tus)
+		if len(dec) != 12 || len(recons) != 12 {
+			t.Fatalf("decoded %d recons %d", len(dec), len(recons))
+		}
+		for i := range dec {
+			for p := 0; p < 3; p++ {
+				_, pw, ph := enc.Recon(p)
+				comparePlane(t, fmt.Sprintf("ft %s frame %d", ft, i), recons[i][p], pw, ph, dec[i], p)
+			}
+		}
+		outs = append(outs, all)
+	}
+	if !bytes.Equal(outs[0], outs[1]) {
+		t.Fatalf("frame-parallel output differs (%d vs %d bytes)", len(outs[0]), len(outs[1]))
+	}
+}
