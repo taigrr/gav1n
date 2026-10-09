@@ -98,6 +98,10 @@ func TestClip(t *testing.T) {
 		}
 	}
 	el := time.Since(start)
+	if timing {
+		st := StageTimes()
+		fmt.Printf("stages: search %v lf %v cdef %v pack %v tf/tpl %v\n", st[0], st[1], st[2], st[3], st[4])
+	}
 	n := len(tus)
 	ps := 10 * math.Log10(255*255*float64(totN)/totSSE)
 	fmt.Printf("gav1n q=%d speed=%d frames=%d bytes=%d kbps@30=%.1f psnr=%.3f fps=%.2f\n", q, speed, n, total,

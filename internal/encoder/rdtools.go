@@ -3,7 +3,6 @@ package encoder
 import (
 	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"math"
-	"sort"
 
 	"github.com/taigrr/gav1n/internal/dsp/ipred"
 	"github.com/taigrr/gav1n/internal/spec"
@@ -82,7 +81,11 @@ func (fe *frameEnc[P]) pruneLuma(g *blockGeom, bsize int, cands []lumaCand, dept
 		}
 		cands[i].score = sd + int64(sl*float64(rate)/costOne)
 	}
-	sort.SliceStable(cands, func(a, b int) bool { return cands[a].score < cands[b].score })
+	for i := 1; i < len(cands); i++ {
+		for j := i; j > 0 && cands[j].score < cands[j-1].score; j-- {
+			cands[j], cands[j-1] = cands[j-1], cands[j]
+		}
+	}
 	return cands[:fe.sp.modePrune]
 }
 

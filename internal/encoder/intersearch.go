@@ -2,7 +2,6 @@ package encoder
 
 import (
 	"math"
-	"sort"
 
 	"github.com/taigrr/gav1n/internal/spec"
 )
@@ -224,6 +223,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	cands := fe.candBuf[:0]
 	defer func() { fe.candBuf = cands[:0] }()
 	var meMv [spec.TOTAL_REFS_PER_FRAME]mv
+	var singleStack [spec.TOTAL_REFS_PER_FRAME]*mvStack
 	for _, ref := range fe.activeRefs {
 		stp := fe.newStack()
 		fe.mvp.findMvStack(r, c, bsize, [2]int{ref, spec.NONE}, stp)
@@ -240,6 +240,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		add(spec.GLOBALMV, 0)
 		me := fe.motionSearch(&g, ref, stp)
 		meMv[ref] = me
+		singleStack[ref] = stp
 		bestIdx, bestR := 0, math.MaxInt
 		for idx := 0; idx < 3 && (idx == 0 || stp.numMvFound > idx); idx++ {
 			p := predMvFor(stp, spec.NEWMV, idx, 0)
@@ -294,10 +295,48 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	if k := fe.sp.interFullRD; k > 0 && len(cands) > k {
 		cands = fe.pruneInterCands(&g, r, c, bsize, cands, s0, &n, k)
 	}
-	{
-		for _, cd := range cands {
+	if fe.sp.lateSubpel {
+		var refined [spec.TOTAL_REFS_PER_FRAME]bool
+		var rm [spec.TOTAL_REFS_PER_FRAME]mv
+		refine := func(ref int) mv {
+			if !refined[ref] {
+				refined[ref] = true
+				rm[ref] = fe.subpelRefine(&g, ref, singleStack[ref], meMv[ref])
+			}
+			return rm[ref]
+		}
+		for i := range cands {
+			cd := &cands[i]
+			switch cd.mode {
+			case spec.NEWMV:
+				cd.m[0] = refine(cd.refs[0])
+			case spec.NEW_NEWMV:
+				cd.m[0] = refine(cd.refs[0])
+				cd.m[1] = refine(cd.refs[1])
+			}
+		}
+	}
+	npass := 1
+	if fe.sp.lateTxType {
+		npass = 2
+	}
+	bestCand, bestCandCur := -1, 0
+	for pass := 0; pass < npass; pass++ {
+		fe.dctOnly = pass == 0 && npass == 2
+		list := cands
+		if pass == 1 {
+			if bestCand < 0 || best.skip {
+				break
+			}
+			list = cands[bestCand : bestCand+1]
+		}
+		for ci, cd := range list {
+			if pass == 0 {
+				bestCandCur = ci
+			}
 			newMode := cd.mode == spec.NEWMV || cd.mode == spec.NEW_NEWMV
-			if !newMode {
+			if pass == 1 {
+			} else if !newMode {
 				if isSeen(&cd) {
 					continue
 				}
@@ -370,6 +409,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 						blk.skip = false
 						blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 						bestJ, best = candBestJ, blk
+						bestCand = bestCandCur
 						sb.save(fe, r, c, bsize, 7, true, s0)
 					}
 				}
@@ -384,10 +424,12 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				fe.appendSkipTxbs(&g)
 				blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 				bestJ, best = jSkip, blk
+				bestCand = -1
 				sb.save(fe, r, c, bsize, 7, true, s0)
 			}
 		}
 	}
+	fe.dctOnly = false
 	if fe.skipModeOK(bsize) {
 		s0.restore(fe)
 		refs := fe.fp.skipModeFrame
@@ -565,7 +607,11 @@ func (fe *frameEnc[P]) pruneInterCands(g *blockGeom, r, c, bsize int, cands []in
 		}
 	}
 	s0.restore(fe)
-	sort.Slice(sc, func(a, b int) bool { return sc[a].j < sc[b].j })
+	for i := 1; i < len(sc); i++ {
+		for j := i; j > 0 && sc[j].j < sc[j-1].j; j-- {
+			sc[j], sc[j-1] = sc[j-1], sc[j]
+		}
+	}
 	out := cands[:0]
 	for i := 0; i < len(sc) && i < k; i++ {
 		out = append(out, sc[i].cd)

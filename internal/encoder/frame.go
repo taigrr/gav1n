@@ -92,22 +92,26 @@ type frameEnc[P pixel.Pixel] struct {
 	snaps       [8][8]snapshot[P]
 
 	// inter
-	refs         [spec.NUM_REF_FRAMES]*refPic[P]
-	interPreds   [2][128 * 128]int32
-	mvp          mvPredFrame
-	txTypes      []uint8
-	activeRefs   []int
-	endCDF       CDFContext
-	refPool      []*refPic[P]
-	workers      []*frameEnc[P]
-	mvCost       [2][]int32
-	mvJointCost  [4]int32
-	interPredSSE int64
-	stackArena   [][]mvStack
-	stackUsed    int
-	candBuf      []interCand
-	seenBuf      []interCand
-	threads      int
+	refs          [spec.NUM_REF_FRAMES]*refPic[P]
+	interPreds    [2][128 * 128]int32
+	mvp           mvPredFrame
+	txTypes       []uint8
+	activeRefs    []int
+	endCDF        CDFContext
+	refPool       []*refPic[P]
+	workers       []*frameEnc[P]
+	rowWorkerPool []*frameEnc[P]
+	frameSeq      int
+	mvCost        [2][]int32
+	mvJointCost   [4]int32
+	interPredSSE  int64
+	dctOnly       bool
+	lumaCandBuf   []lumaCand
+	stackArena    [][]mvStack
+	stackUsed     int
+	candBuf       []interCand
+	seenBuf       []interCand
+	threads       int
 }
 
 func (fe *frameEnc[P]) bd(plane, y, x int) *bool {

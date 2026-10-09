@@ -2,10 +2,11 @@
 package encoder
 
 import (
-	"os"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
+	"time"
 
 	"github.com/taigrr/gav1n/internal/bitio"
 	"github.com/taigrr/gav1n/internal/entropy"
@@ -76,9 +77,9 @@ type Encoder struct {
 	core     frameCore
 	frameNum int
 
-	gop gopState
-	rcQ func(key bool, layer int) int
-	rc  *rateControl
+	gop       gopState
+	rcQ       func(key bool, layer int) int
+	rc        *rateControl
 	qDelta    int
 	tplActive bool
 }
@@ -313,15 +314,28 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	}
 	fe.setupFrame(fp)
 	fe.stackUsed = 0
+	fe.frameSeq++
 	fp.tileLayout(fe.seq)
 	frameCDF := fe.frameCDF()
 	fe.setupRefs(fp, &frameCDF)
 
 	// search
+	t0 := time.Now()
 	fe.searchTiles(fp, &frameCDF)
-
+	t1 := time.Now()
 	fe.pickLoopFilter()
+	t2 := time.Now()
 	fe.pickCdef()
+	t3 := time.Now()
+	defer func() {
+		if timing {
+			t4 := time.Now()
+			stageTimes[0] += t1.Sub(t0)
+			stageTimes[1] += t2.Sub(t1)
+			stageTimes[2] += t3.Sub(t2)
+			stageTimes[3] += t4.Sub(t3)
+		}
+	}()
 
 	// pack
 	w := bitio.NewWriter()
@@ -366,3 +380,11 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	fe.updateRefs(fp, &frameCDF)
 	return out, nil
 }
+
+var timing = os.Getenv("GAV1N_TIMING") != ""
+
+// stageTimes accumulates search, deblock, cdef and pack time (debug).
+var stageTimes [8]time.Duration
+
+// StageTimes returns accumulated stage timings (GAV1N_TIMING debug).
+func StageTimes() [8]time.Duration { return stageTimes }

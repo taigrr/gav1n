@@ -246,6 +246,30 @@ func (fe *frameEnc[P]) motionSearch(g *blockGeom, refFrame int, st *mvStack) mv 
 		}
 	}
 	bestMv := mv{int32(cy * 8), int32(cx * 8)}
+	if fe.sp.lateSubpel {
+		return bestMv
+	}
+	return fe.subpelRefine(g, refFrame, st, bestMv)
+}
+
+// subpelRefine refines a full-pel motion vector to sub-pel precision.
+func (fe *frameEnc[P]) subpelRefine(g *blockGeom, refFrame int, st *mvStack, bestMv mv) mv {
+	bw := blockWidth(g.miSize)
+	bh := blockHeight(g.miSize)
+	x, y := g.miCol*4, g.miRow*4
+	w := min(bw, fe.visW[0]-x)
+	h := min(bh, fe.visH[0]-y)
+	if w <= 0 || h <= 0 {
+		return bestMv
+	}
+	pred := st.refStackMv[0][0]
+	if st.numMvFound == 0 {
+		pred = st.globalMvs[0]
+	}
+	lamSad := math.Sqrt(float64(fe.lambda) / 16)
+	rateCost := func(m mv) int64 {
+		return int64(lamSad * float64(fe.mvRate(m, pred)) / costOne)
+	}
 	// sub-pel refinement with the actual interpolation filter
 	tmp := fe.tmpBuf[:bw*bh]
 	_, ref, refStride, lastX, lastY := fe.refPlane(refFrame, 0)

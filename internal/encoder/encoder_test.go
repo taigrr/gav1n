@@ -492,3 +492,42 @@ func TestTilesThreads(t *testing.T) {
 		checkExternal(t, path, raw.Bytes(), false)
 	}
 }
+
+func TestRowMTDeterministic(t *testing.T) {
+	w, h := 200, 200
+	base := synthPicture(w, h, 8, 1, 1, false, 9)
+	var outs [][]byte
+	for _, threads := range []int{1, 6} {
+		enc, err := New(Config{Width: w, Height: h, BitDepth: 8, SubX: 1, SubY: 1, Speed: 8, QIndex: 90,
+			GopSize: 4, Threads: threads, TileColsLog2: 0, TileRowsLog2: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc.cfg.TileColsLog2, enc.cfg.TileRowsLog2 = 0, 0
+		var all []byte
+		var tus [][]byte
+		for i := 0; i < 5; i++ {
+			tp := shiftedPicture(base, i, 2*i)
+			pks, err := enc.Encode(&tp.pic, int64(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pk := range pks {
+				all = append(all, pk.Data...)
+				tus = append(tus, pk.Data)
+			}
+		}
+		pks, _ := enc.Flush()
+		for _, pk := range pks {
+			all = append(all, pk.Data...)
+			tus = append(tus, pk.Data)
+		}
+		if dec := decodeOurs(t, tus); len(dec) != 5 {
+			t.Fatalf("decoded %d", len(dec))
+		}
+		outs = append(outs, all)
+	}
+	if !bytes.Equal(outs[0], outs[1]) {
+		t.Fatalf("row-MT output differs from single-threaded (%d vs %d bytes)", len(outs[0]), len(outs[1]))
+	}
+}

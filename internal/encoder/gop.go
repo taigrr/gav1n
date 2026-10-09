@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"time"
 
 	"github.com/taigrr/gav1n/internal/bitio"
 	"github.com/taigrr/gav1n/internal/spec"
@@ -177,6 +178,7 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	}
 	sc := newSrcCache(e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY)
 	defer sc.release()
+	tt := time.Now()
 	if len(q) > 1 && g.prevSrc != nil && e.cfg.QIndex > 0 {
 		e.applyTPL(sc, plan, q, pics)
 	}
@@ -190,6 +192,7 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 			pics[n-1] = f
 		}
 	}
+	stageTimes[4] += time.Since(tt)
 	var out []Packet
 	for _, st := range plan {
 		it := &q[st.idx]

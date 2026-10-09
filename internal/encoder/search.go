@@ -37,6 +37,8 @@ type speedCfg struct {
 	pruneTxZero     bool
 	interFullRD     int
 	intraPrune      bool
+	lateSubpel      bool
+	lateTxType      bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -95,6 +97,7 @@ func speedPreset(speed int) *speedCfg {
 	}
 	if speed >= 6 {
 		s.interFullRD = 4
+		s.lateSubpel = true
 		s.meRange = 8
 		s.interTxSplit = 0
 		s.skipIntraIfSkip = true
@@ -105,6 +108,7 @@ func speedPreset(speed int) *speedCfg {
 		s.pruneTxZero = speed >= 9
 		s.interFullRD = []int{3, 2, 1}[min(speed-8, 2)]
 		s.intraPrune = true
+		s.lateTxType = speed >= 9
 	}
 	if speed >= 9 {
 		s.meRange = 4
@@ -136,6 +140,10 @@ func speedPreset(speed int) *speedCfg {
 				s.interTxSplit = n
 			case "intraprune":
 				s.intraPrune = n != 0
+			case "latetx":
+				s.lateTxType = n != 0
+			case "late":
+				s.lateSubpel = n != 0
 			case "fullrd":
 				s.interFullRD = n
 			case "prunetx":
@@ -245,7 +253,7 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 	var types [16]int
 	nt := 0
 	if plane == 0 {
-		if !fe.lossless && txTypeCoded(b, txSz) && fe.sp.txTypes > 0 {
+		if !fe.lossless && txTypeCoded(b, txSz) && fe.sp.txTypes > 0 && !fe.dctOnly {
 			set := getTxSet(txSz, b.isInter, b.reducedTxSet)
 			for t := 0; t < spec.TX_TYPES; t++ {
 				if !txTypeInSet(set, t, b.isInter) {
@@ -607,7 +615,8 @@ func (fe *frameEnc[P]) writeModeTail(s *sink, blk *blockInfo, g *blockGeom) {
 
 // lumaCandidates returns the luma modes to evaluate with full RD.
 func (fe *frameEnc[P]) lumaCandidates(g *blockGeom, bsize, depth int) []lumaCand {
-	var out []lumaCand
+	out := fe.lumaCandBuf[:0]
+	defer func() { fe.lumaCandBuf = out[:0] }()
 	for _, mode := range fe.sp.lumaModes {
 		out = append(out, lumaCand{m: intraMode{mode: mode}})
 		if fe.sp.angles && bsize >= spec.BLOCK_8X8 && isDirectional(mode) {
