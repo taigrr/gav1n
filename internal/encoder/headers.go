@@ -93,8 +93,8 @@ func (s *seqParams) write() []byte {
 		w.Bool(s.jntComp)
 		w.Bool(s.refFrameMvs)
 	}
-	w.Bit(0) // seq_choose_screen_content_tools
-	w.Bit(0) // seq_force_screen_content_tools
+	w.Bit(1) // seq_choose_screen_content_tools (SELECT)
+	w.Bit(1) // seq_choose_integer_mv (SELECT)
 	if s.orderHint {
 		w.F(s.orderHintBits-1, 3)
 	}
@@ -151,7 +151,8 @@ type frameParams struct {
 	refFrameIdx    [spec.REFS_PER_FRAME]int
 	refOrderHint   [spec.NUM_REF_FRAMES]int
 	highPrecMv     bool
-	interpFilter   int // spec.SWITCHABLE or a fixed filter
+	allowSC        bool // allow_screen_content_tools
+	interpFilter   int  // spec.SWITCHABLE or a fixed filter
 	motionSwitch   bool
 	useRefMvs      bool
 	disableEndUpd  bool
@@ -259,6 +260,10 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 		w.Bool(f.errorRes)
 	}
 	w.Bool(f.disableCDFUpd)
+	w.Bool(f.allowSC) // allow_screen_content_tools
+	if f.allowSC {
+		w.Bit(0) // force_integer_mv
+	}
 	if f.frameType != spec.SWITCH_FRAME {
 		w.Bit(0) // frame_size_override_flag
 	}
@@ -280,6 +285,9 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	}
 	if f.frameIsIntra {
 		f.writeFrameSize(w, s)
+		if f.allowSC {
+			w.Bit(0) // allow_intrabc
+		}
 	} else {
 		if s.orderHint {
 			w.Bit(0) // frame_refs_short_signaling

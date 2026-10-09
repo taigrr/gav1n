@@ -20,6 +20,7 @@ type miInfo struct {
 	skipMode     bool
 	isInterIntra bool
 	segID        uint8
+	pal          *paletteData // nil: no palette
 }
 
 // mv is a motion vector in 1/8 pel units: [0] = row, [1] = col.
@@ -55,6 +56,7 @@ type blockInfo struct {
 	txSplit      int // uniform var-tx split depth for inter blocks
 	skipMode     bool
 	stack        *mvStack // MV prediction state seen by the decoder for this block
+	pal          *paletteData
 }
 
 func blockWidth(bs int) int  { return 4 * int(spec.Num_4x4_Blocks_Wide[bs]) }
@@ -222,6 +224,8 @@ type frameCfg struct {
 	subX, subY     int
 	numPlanes      int
 	use128         bool
+	allowSC        bool // allow_screen_content_tools
+	bitDepth       int
 }
 
 // writeIntraFrameModeInfo codes intra_frame_mode_info for blk, plus tx_size.
@@ -234,13 +238,13 @@ func writeIntraFrameModeInfo(s *sink, c *CDFContext, g *modeGrid, f *frameCfg, b
 	}
 	actx, lctx := g.yModeCtx(r, col)
 	s.symbol(blk.yMode, c.IntraFrameYMode[actx][lctx][:])
-	writeIntraModesTail(s, c, f, blk, hasChroma)
+	writeIntraModesTail(s, c, g, f, blk, hasChroma)
 	writeTxSizeIntra(s, c, g, f, blk)
 }
 
 // writeIntraModesTail codes everything after y_mode in an intra block:
-// angle_y, uv_mode, cfl, angle_uv, (palette), filter intra.
-func writeIntraModesTail(s *sink, c *CDFContext, f *frameCfg, blk *blockInfo, hasChroma bool) {
+// angle_y, uv_mode, cfl, angle_uv, palette, filter intra, palette tokens.
+func writeIntraModesTail(s *sink, c *CDFContext, g *modeGrid, f *frameCfg, blk *blockInfo, hasChroma bool) {
 	if blk.miSize >= spec.BLOCK_8X8 && isDirectional(blk.yMode) {
 		s.symbol(blk.angleY+spec.MAX_ANGLE_DELTA, c.AngleDelta[blk.yMode-spec.V_PRED][:])
 	}
@@ -257,12 +261,14 @@ func writeIntraModesTail(s *sink, c *CDFContext, f *frameCfg, blk *blockInfo, ha
 			s.symbol(blk.angleUV+spec.MAX_ANGLE_DELTA, c.AngleDelta[blk.uvMode-spec.V_PRED][:])
 		}
 	}
-	if f.enableFilterIn && blk.yMode == spec.DC_PRED && max(blockWidth(blk.miSize), blockHeight(blk.miSize)) <= 32 {
+	writePaletteModeInfo(s, c, g, f, blk, hasChroma)
+	if f.enableFilterIn && blk.yMode == spec.DC_PRED && blk.pal.size(0) == 0 && max(blockWidth(blk.miSize), blockHeight(blk.miSize)) <= 32 {
 		s.symbol(b2i(blk.useFilterIntra), c.FilterIntra[blk.miSize][:])
 		if blk.useFilterIntra {
 			s.symbol(blk.filterIntraMode, c.FilterIntraMode[:])
 		}
 	}
+	writePaletteTokens(s, c, g, f, blk)
 }
 
 func writeTxSizeIntra(s *sink, c *CDFContext, g *modeGrid, f *frameCfg, blk *blockInfo) {
@@ -323,6 +329,7 @@ func (g *modeGrid) storeMI(blk *blockInfo, isInter bool, hasChroma bool) {
 			mi.skip = blk.skip
 			mi.skipMode = false
 			mi.txSize = uint8(blk.txSize)
+			mi.pal = blk.pal
 		}
 	}
 }

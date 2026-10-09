@@ -33,10 +33,11 @@ type blockGeom struct {
 
 // frameEnc encodes one frame. It is generic over the pixel type.
 type frameEnc[P pixel.Pixel] struct {
-	seq *seqParams
-	fp  *frameParams
-	cfg frameCfg
-	sp  *speedCfg
+	seq              *seqParams
+	fp               *frameParams
+	cfg              frameCfg
+	sp               *speedCfg
+	spInter, spIntra *speedCfg
 
 	bitDepth       int
 	subX, subY     int
@@ -106,12 +107,17 @@ type frameEnc[P pixel.Pixel] struct {
 	mvJointCost   [4]int32
 	interPredSSE  int64
 	dctOnly       bool
+	nbScratch     mvNeighbours
 	lumaCandBuf   []lumaCand
 	stackArena    [][]mvStack
 	stackUsed     int
 	candBuf       []interCand
 	seenBuf       []interCand
 	threads       int
+
+	// screen content tools (palette.go, screen.go)
+	pal      paletteScratch
+	screenOn bool
 }
 
 func (fe *frameEnc[P]) bd(plane, y, x int) *bool {
@@ -240,6 +246,7 @@ type intraMode struct {
 	angleDelta      int
 	useFilterIntra  bool
 	filterIntraMode int
+	pal             *paletteData // palette prediction (DC_PRED blocks only)
 }
 
 // predictIntra mirrors the decoder's intra prediction process. dst receives
@@ -334,6 +341,14 @@ func (fe *frameEnc[P]) predictTx(g *blockGeom, plane, startX, startY, txSz, x, y
 	subX, subY := fe.planeSub(plane)
 	w := int(spec.Tx_Width[txSz])
 	h := int(spec.Tx_Height[txSz])
+	if n := m.pal.size(plane); n > 0 {
+		if plane == 0 {
+			ipred.Palette(dst, dstStride, w, h, m.pal.colors[0][:], m.pal.mapY[(y*4)*m.pal.strideY+x*4:], m.pal.strideY)
+		} else {
+			ipred.Palette(dst, dstStride, w, h, m.pal.colors[plane][:], m.pal.mapUV[(y*4)*m.pal.strideUV+x*4:], m.pal.strideUV)
+		}
+		return
+	}
 	row := (startY << uint(subY)) >> spec.MI_SIZE_LOG2
 	col := (startX << uint(subX)) >> spec.MI_SIZE_LOG2
 	sbr := (row & fe.sbMask) >> uint(subY)

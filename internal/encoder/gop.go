@@ -25,12 +25,13 @@ type queuedPic struct {
 }
 
 type gopState struct {
-	dpb      [spec.NUM_REF_FRAMES]dpbSlot
-	queue    []queuedPic
-	nextDisp int
-	lastKey  int
-	recon    [][3][]uint16
-	prevSrc  *Picture
+	dpb        [spec.NUM_REF_FRAMES]dpbSlot
+	queue      []queuedPic
+	nextDisp   int
+	lastKey    int
+	recon      [][3][]uint16
+	prevSrc    *Picture
+	pendingKey *queuedPic
 	// TU being assembled (hidden frames precede the next shown frame)
 	tu []byte
 }
@@ -86,6 +87,11 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 		}
 		out = append(out, p...)
 		g.lastKey = d
+		if e.gopSize() > 1 && e.cfg.QIndex > 0 && e.rc == nil && os.Getenv("GAV1N_NOKEYTPL") == "" {
+			// delay the key frame so that TPL can size its quality
+			g.pendingKey = &queuedPic{pic: copyPicture(pic), pts: pts, disp: d}
+			return out, nil
+		}
 		pk, err := e.codeShown(pic, pts, d, true)
 		if err != nil {
 			return nil, err
@@ -168,8 +174,22 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	g := &e.gop
 	q := g.queue
 	g.queue = nil
+	var out []Packet
+	key := g.pendingKey
+	g.pendingKey = nil
+	if key != nil {
+		src := key.pic
+		g.prevSrc = &src
+	}
 	if len(q) == 0 {
-		return nil, nil
+		if key != nil {
+			pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, pk)
+		}
+		return out, nil
 	}
 	plan := gopPlan(len(q))
 	pics := make([]*Picture, len(q))
@@ -179,8 +199,18 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	sc := newSrcCache(e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY)
 	defer sc.release()
 	tt := time.Now()
+	keyDelta := 0
 	if len(q) > 1 && g.prevSrc != nil && e.cfg.QIndex > 0 {
-		e.applyTPL(sc, plan, q, pics)
+		keyDelta = e.applyTPL(sc, plan, q, pics, key != nil)
+	}
+	if key != nil {
+		e.qDelta, e.keyTPL = keyDelta, e.tplActive
+		pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
+		e.keyTPL = false
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pk)
 	}
 	if len(q) > 1 && e.tfStrength() > 0 {
 		// temporal filter of the altref source using preceding frames
@@ -193,7 +223,6 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 		}
 	}
 	stageTimes[4] += time.Since(tt)
-	var out []Packet
 	for _, st := range plan {
 		it := &q[st.idx]
 		switch {
@@ -236,15 +265,19 @@ func (e *Encoder) tfFrames() int {
 
 // applyTPL runs the TPL model over the GOP (index 0 = previous anchor) and
 // stores per-step q deltas.
-func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []*Picture) {
+func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []*Picture, withKey bool) int {
 	if os.Getenv("GAV1N_NOTPL") != "" {
-		return
+		return 0
 	}
 	g := &e.gop
 	frames := append([]*Picture{g.prevSrc}, pics...)
 	coded := []int{0}
 	var order []tplFrame
 	var steps []int
+	if withKey {
+		order = append(order, tplFrame{disp: 0, layer: 0})
+		steps = append(steps, -1)
+	}
 	for si, st := range plan {
 		if st.show {
 			continue
@@ -272,14 +305,19 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 	}
 	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.cfg.QIndex, e.cfg.Speed)
 	e.tplActive = true
+	keyDelta := 0
 	for i, si := range steps {
-		plan[si].qDelta = res.qDelta[i]
+		if si < 0 {
+			keyDelta = res.qDelta[i] * keyTPLScale / 100
+			continue
+		}
+		plan[si].qDelta = res.qDelta[i] * tplScale / 100
 		if os.Getenv("GAV1N_TPLDBG") != "" {
 			fmt.Fprintf(os.Stderr, "tpl idx %d layer %d hidden %v dq %d r0 %.3f\n", plan[si].idx, plan[si].layer, plan[si].hidden, res.qDelta[i], res.r0[i])
 		}
 	}
-	// propagate to show steps (unused) for completeness
 	_ = q
+	return keyDelta
 }
 
 func (e *Encoder) codeShown(pic *Picture, pts int64, d int, key bool) (Packet, error) {
@@ -310,7 +348,7 @@ func (e *Encoder) layerQ(key bool, layer int) int {
 	var d int
 	switch {
 	case key:
-		d = -q / 6
+		d = -q * keyQPercent / 100
 	case e.gopSize() <= 1:
 		d = 0
 	default:
@@ -429,7 +467,7 @@ func (e *Encoder) baseFrameParams(d int) *frameParams {
 		tileRowsLog2:  e.cfg.TileRowsLog2,
 		tileSizeBytes: 4,
 		orderHint:     d & ((1 << uint(e.seq.orderHintBits)) - 1),
-		interpFilter:  interpDefault,
+		interpFilter:  e.interpFor(),
 	}
 	fp.miCols = 2 * ((e.cfg.Width + 7) >> 3)
 	fp.miRows = 2 * ((e.cfg.Height + 7) >> 3)
@@ -456,6 +494,9 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.baseQIdx = e.rc.frameQ(kind, layer, 0)
 	} else {
 		fp.baseQIdx = e.layerQ(key, layer)
+	}
+	if fp.baseQIdx > 0 && key && e.keyTPL {
+		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
 	}
 	if fp.baseQIdx > 0 && e.tplActive && !key && e.rc == nil {
 		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
@@ -570,5 +611,42 @@ var interpDefault = func() int {
 		fmt.Sscanf(v, "%d", &n)
 		return n
 	}
-	return spec.EIGHTTAP
+	return spec.SWITCHABLE
+}()
+
+func (e *Encoder) interpFor() int {
+	if interpDefault != spec.SWITCHABLE {
+		return interpDefault
+	}
+	if e.cfg.Speed >= 8 {
+		return spec.EIGHTTAP
+	}
+	return spec.SWITCHABLE
+}
+
+var tplScale = func() int {
+	if v := os.Getenv("GAV1N_TPLSCALE"); v != "" {
+		n := 100
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
+	return 40
+}()
+
+var keyQPercent = func() int {
+	if v := os.Getenv("GAV1N_KEYQ"); v != "" {
+		n := 16
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
+	return 16
+}()
+
+var keyTPLScale = func() int {
+	if v := os.Getenv("GAV1N_KEYTPLSCALE"); v != "" {
+		n := 100
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
+	return 100
 }()

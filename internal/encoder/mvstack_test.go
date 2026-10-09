@@ -95,19 +95,11 @@ func TestMvStackSortStable(t *testing.T) {
 		b.weightStack[i] = v
 		b.refStackMv[i] = [2]mv{{int32(i), 0}, {int32(i), 1}}
 	}
-	s := &mvSearch{b: &b, isCompound: true}
-	s.sort(1, 6)
+	sortStack(&b, 1, 6)
 	for i, id := range []int{0, 4, 1, 3, 2, 5} {
 		if b.refStackMv[i][0][0] != int32(id) || b.refStackMv[i][1] != (mv{int32(id), 1}) || b.weightStack[i] != w[id] {
 			t.Fatalf("pos %d: got %v want %d", i, b.refStackMv[i], id)
 		}
-	}
-	var c mvStack
-	c.weightStack[0], c.weightStack[1] = 1, 2
-	c.refStackMv[0][1] = mv{9, 9}
-	(&mvSearch{b: &c}).sort(0, 2)
-	if c.refStackMv[0][1] != (mv{9, 9}) {
-		t.Fatal("list 1 swapped for single")
 	}
 }
 

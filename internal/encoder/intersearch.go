@@ -167,6 +167,7 @@ func (fe *frameEnc[P]) interModeRate(blk *blockInfo, st *mvStack, n *interNbr) i
 			writeMv(&s, &fe.cdf, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
 		}
 	}
+	fe.writeInterpFilter(&s, &fe.cdf, blk)
 	return s.cost
 }
 
@@ -220,13 +221,14 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		maxSplit = min(fe.sp.interTxSplit, spec.MAX_VARTX_DEPTH)
 	}
 	skCtx := fe.grid.skipCtx(r, c)
+	fe.mvp.scanNeighbours(r, c, bsize, &fe.nbScratch)
 	cands := fe.candBuf[:0]
 	defer func() { fe.candBuf = cands[:0] }()
 	var meMv [spec.TOTAL_REFS_PER_FRAME]mv
 	var singleStack [spec.TOTAL_REFS_PER_FRAME]*mvStack
 	for _, ref := range fe.activeRefs {
 		stp := fe.newStack()
-		fe.mvp.findMvStack(r, c, bsize, [2]int{ref, spec.NONE}, stp)
+		fe.mvp.findMvStackFrom(&fe.nbScratch, [2]int{ref, spec.NONE}, stp)
 		refs := [2]int{ref, spec.NONE}
 		add := func(mode, idx int) {
 			cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
@@ -261,7 +263,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				}
 				refs := [2]int{r0, r1}
 				stp := fe.newStack()
-				fe.mvp.findMvStack(r, c, bsize, refs, stp)
+				fe.mvp.findMvStackFrom(&fe.nbScratch, refs, stp)
 				add := func(mode, idx int) {
 					cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
 						m: [2]mv{predMvFor(stp, mode, idx, 0), predMvFor(stp, mode, idx, 1)}})
@@ -316,26 +318,48 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 		}
 	}
-	npass := 1
-	if fe.sp.lateTxType {
-		npass = 2
+	// passes: 0 main candidate RD; 1 late tx-type search of the winner;
+	// then switchable interpolation filter trials of the winner.
+	type passSpec struct {
+		late   bool
+		filter int
 	}
-	bestCand, bestCandCur := -1, 0
-	for pass := 0; pass < npass; pass++ {
-		fe.dctOnly = pass == 0 && npass == 2
+	passes := []passSpec{{filter: fe.fp.interpFilterOr()}}
+	if fe.sp.lateTxType {
+		passes = append(passes, passSpec{late: true, filter: -1})
+	}
+	if fe.fp.interpFilter == spec.SWITCHABLE && fe.sp.interpSearch {
+		passes = append(passes, passSpec{filter: spec.EIGHTTAP_SMOOTH}, passSpec{filter: spec.EIGHTTAP_SHARP})
+	}
+	bestCand, bestCandCur, bestAny := -1, 0, -1
+	for pass, ps := range passes {
+		fe.dctOnly = pass == 0 && fe.sp.lateTxType
 		list := cands
-		if pass == 1 {
-			if bestCand < 0 || best.skip {
-				break
+		filter := ps.filter
+		if pass > 0 {
+			idx := bestAny
+			if ps.late {
+				idx = bestCand
+				if best.skip {
+					idx = -1
+				}
 			}
-			list = cands[bestCand : bestCand+1]
+			if idx < 0 {
+				continue
+			}
+			if filter < 0 {
+				filter = best.interp[0]
+			} else if !fe.needsInterpFilter(&best) {
+				continue
+			}
+			list = cands[idx : idx+1]
 		}
 		for ci, cd := range list {
 			if pass == 0 {
 				bestCandCur = ci
 			}
 			newMode := cd.mode == spec.NEWMV || cd.mode == spec.NEW_NEWMV
-			if pass == 1 {
+			if pass > 0 {
 			} else if !newMode {
 				if isSeen(&cd) {
 					continue
@@ -350,9 +374,12 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			s0.restore(fe)
 			blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true,
 				refFrame: cd.refs, yMode: cd.mode, refMvIdx: cd.refMvIdx,
-				interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}}
+				interp: [2]int{filter, filter}}
 			blk.mv = cd.m
 			blk.stack = cd.st
+			if !fe.needsInterpFilter(&blk) {
+				blk.interp = [2]int{spec.EIGHTTAP, spec.EIGHTTAP}
+			}
 			st := *cd.st
 			blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
 			fe.storeInterMI(&blk, blk.txSize)
@@ -409,7 +436,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 						blk.skip = false
 						blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 						bestJ, best = candBestJ, blk
-						bestCand = bestCandCur
+						if pass == 0 {
+							bestCand, bestAny = bestCandCur, bestCandCur
+						}
 						sb.save(fe, r, c, bsize, 7, true, s0)
 					}
 				}
@@ -424,7 +453,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				fe.appendSkipTxbs(&g)
 				blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 				bestJ, best = jSkip, blk
-				bestCand = -1
+				if pass == 0 {
+					bestCand, bestAny = -1, bestCandCur
+				}
 				sb.save(fe, r, c, bsize, 7, true, s0)
 			}
 		}
@@ -434,7 +465,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		s0.restore(fe)
 		refs := fe.fp.skipModeFrame
 		stp := fe.newStack()
-		fe.mvp.findMvStack(r, c, bsize, refs, stp)
+		fe.mvp.findMvStackFrom(&fe.nbScratch, refs, stp)
 		blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true, skip: true, skipMode: true,
 			refFrame: refs, yMode: spec.NEAREST_NEARESTMV,
 			interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}, stack: stp}
@@ -640,4 +671,33 @@ func (fe *frameEnc[P]) intraPredSSE(r, c, bsize int) int64 {
 		}
 	}
 	return best
+}
+
+// needsInterpFilter mirrors the decoder's needs_interp_filter.
+func (fe *frameEnc[P]) needsInterpFilter(blk *blockInfo) bool {
+	large := min(blockWidth(blk.miSize), blockHeight(blk.miSize)) >= 8
+	switch {
+	case blk.skipMode || blk.motionMode == spec.LOCALWARP:
+		return false
+	case large && blk.yMode == spec.GLOBALMV:
+		return fe.mvp.gmType(blk.refFrame[0]) == spec.TRANSLATION
+	case large && blk.yMode == spec.GLOBAL_GLOBALMV:
+		return fe.mvp.gmType(blk.refFrame[0]) == spec.TRANSLATION || fe.mvp.gmType(blk.refFrame[1]) == spec.TRANSLATION
+	}
+	return true
+}
+
+// writeInterpFilter codes the switchable interpolation filter(s).
+func (fe *frameEnc[P]) writeInterpFilter(s *sink, c *CDFContext, blk *blockInfo) {
+	if fe.fp.interpFilter != spec.SWITCHABLE || !fe.needsInterpFilter(blk) {
+		return
+	}
+	dirs := 1
+	if fe.seq.dualFilter {
+		dirs = 2
+	}
+	for dir := 0; dir < dirs; dir++ {
+		ctx := fe.grid.interpFilterCtx(blk.miRow, blk.miCol, dir, blk.refFrame)
+		s.symbol(blk.interp[dir], c.InterpFilter[ctx][:])
+	}
 }

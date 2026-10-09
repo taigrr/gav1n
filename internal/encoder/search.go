@@ -41,6 +41,7 @@ type speedCfg struct {
 	lateTxType      bool
 	rectPrune       bool
 	skipSplitIfSkip bool
+	interpSearch    bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -64,6 +65,7 @@ func speedPreset(speed int) *speedCfg {
 		subpelSteps:  3,
 		interTxSplit: 1,
 		compound:     true,
+		interpSearch: true,
 	}
 	switch {
 	case speed <= 1:
@@ -100,6 +102,7 @@ func speedPreset(speed int) *speedCfg {
 	if speed >= 6 {
 		s.interFullRD = 4
 		s.lateSubpel = true
+		s.interpSearch = speed <= 8
 		s.meRange = 8
 		s.interTxSplit = 0
 		s.skipIntraIfSkip = true
@@ -147,6 +150,8 @@ func speedPreset(speed int) *speedCfg {
 				s.rectPrune = n != 0
 			case "skipsplit":
 				s.skipSplitIfSkip = n != 0
+			case "interp":
+				s.interpSearch = n != 0
 			case "latetx":
 				s.lateTxType = n != 0
 			case "late":
@@ -431,6 +436,7 @@ func (fe *frameEnc[P]) codeChroma(g *blockGeom, b *blockCtx, m *intraMode, alpha
 type lumaCand struct {
 	m     intraMode
 	score int64
+	pal   int // 1-based palette candidate index (0: none)
 }
 
 // searchIntraBlock chooses the modes of one intra block and leaves the
@@ -463,6 +469,7 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 	txCtx := fe.grid.txSizeCtx(r, c, bsize)
 
 	cands := fe.lumaCandidates(&g, bsize, depth)
+	cands = fe.lumaPaletteCands(cands, r, c, bsize)
 	bestJ := int64(math.MaxInt64)
 	var best intraMode
 	bestDepth := 0
@@ -472,6 +479,13 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 	var bestG blockGeom
 	for _, cd := range cands {
 		m := cd.m
+		if cd.pal > 0 {
+			m.pal = fe.setupLumaPalette(r, c, bsize, cd.pal-1)
+		}
+		palRate := 0
+		if m.mode == spec.DC_PRED {
+			palRate = fe.paletteYRate(r, c, bsize, m.pal)
+		}
 		for d := 0; d <= maxDepth; d++ {
 			txSz := maxRect
 			if fe.lossless {
@@ -486,7 +500,7 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 			if bsize >= spec.BLOCK_8X8 && isDirectional(m.mode) {
 				cnt.symbol(m.angleDelta+spec.MAX_ANGLE_DELTA, fe.cdf.AngleDelta[m.mode-spec.V_PRED][:])
 			}
-			if fe.seq.filterIntra && m.mode == spec.DC_PRED && max(blockWidth(bsize), blockHeight(bsize)) <= 32 {
+			if fe.seq.filterIntra && m.mode == spec.DC_PRED && m.pal == nil && max(blockWidth(bsize), blockHeight(bsize)) <= 32 {
 				cnt.symbol(b2i(m.useFilterIntra), fe.cdf.FilterIntra[bsize][:])
 				if m.useFilterIntra {
 					cnt.symbol(m.filterIntraMode, fe.cdf.FilterIntraMode[:])
@@ -498,10 +512,13 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 			bc := fe.blockCtxFor(&g, false, m.mode, &m)
 			gg := g
 			dist, rate := fe.codeLuma(&gg, &bc, &m, txSz)
-			rate += cnt.cost
+			rate += cnt.cost + palRate
 			j := fe.rd(rate, dist)
 			if j < bestJ {
 				bestJ, best, bestDepth, bestTx, bestDist, bestRate, bestG = j, m, d, txSz, dist, rate, gg
+				if m.pal != nil {
+					best.pal = fe.keepLumaPalette(m.pal)
+				}
 				sb.save(fe, r, c, bsize, 1, true, s0)
 			}
 		}
@@ -514,6 +531,8 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 	blk.filterIntraMode = best.filterIntraMode
 	blk.txSize = bestTx
 	blk.txDepth = bestDepth
+	blk.pal = combinePalette(best.pal, nil)
+	best.pal = blk.pal
 	fe.grid.storeMI(&blk, false, g.hasChroma)
 	totalDist, totalRate := bestDist, bestRate
 
@@ -560,6 +579,9 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 				blk.uvMode = uv
 				dist, rate := fe.codeChroma(&g, &bc, &m, au, av)
 				rate += cnt.cost
+				if uv == spec.DC_PRED {
+					rate += fe.paletteUVRate(r, c, bsize, blk.pal, nil)
+				}
 				j := fe.rd(rate, dist)
 				if j < bestJ {
 					bestJ, bestUV, bestAU, bestAV, cDist, cRate = j, m, au, av, dist, rate
@@ -567,7 +589,24 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 				}
 			}
 		}
+		for i := range fe.chromaPaletteCands(r, c, bsize) {
+			pd := fe.setupChromaPalette(r, c, bsize, i)
+			m := intraMode{mode: spec.DC_PRED, pal: pd}
+			s0.restore(fe)
+			cnt = fe.countSink()
+			cnt.symbol(spec.DC_PRED, uvCdf)
+			blk.uvMode = spec.DC_PRED
+			dist, rate := fe.codeChroma(&g, &bc, &m, 0, 0)
+			rate += cnt.cost + fe.paletteUVRate(r, c, bsize, blk.pal, pd)
+			j := fe.rd(rate, dist)
+			if j < bestJ {
+				bestJ, bestUV, bestAU, bestAV, cDist, cRate = j, m, 0, 0, dist, rate
+				bestUV.pal = fe.keepChromaPalette(pd)
+				sb.save(fe, r, c, bsize, 6, true, s0)
+			}
+		}
 		sb.restore(fe)
+		blk.pal = combinePalette(blk.pal, bestUV.pal)
 		blk.uvMode = bestUV.mode
 		blk.angleUV = bestUV.angleDelta
 		blk.cflU, blk.cflV = bestAU, bestAV
@@ -616,7 +655,7 @@ func (fe *frameEnc[P]) writeModeTail(s *sink, blk *blockInfo, g *blockGeom) {
 	} else {
 		s.symbol(blk.yMode, fe.cdf.YMode[spec.Size_Group[blk.miSize]][:])
 	}
-	writeIntraModesTail(s, &fe.cdf, &fe.cfg, blk, g.hasChroma)
+	writeIntraModesTail(s, &fe.cdf, &fe.grid, &fe.cfg, blk, g.hasChroma)
 	writeTxSizeIntra(s, &fe.cdf, &fe.grid, &fe.cfg, blk)
 }
 

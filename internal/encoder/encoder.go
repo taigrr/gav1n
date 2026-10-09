@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/taigrr/gav1n/internal/bitio"
@@ -82,6 +83,7 @@ type Encoder struct {
 	rc        *rateControl
 	qDelta    int
 	tplActive bool
+	keyTPL    bool
 }
 
 type frameCore interface {
@@ -110,6 +112,7 @@ func New(cfg Config) (*Encoder, error) {
 		}
 		sbCols := (cfg.Width + 63) / 64
 		sbRows := (cfg.Height + 63) / 64
+		th = max(1, th/autoTileRowThreads)
 		for (1 << uint(cfg.TileColsLog2+cfg.TileRowsLog2+1)) <= th {
 			switch {
 			case sbCols>>uint(cfg.TileColsLog2+1) >= 4:
@@ -196,7 +199,14 @@ func newCore[P pixel.Pixel](e *Encoder) *frameEnc[P] {
 		fe.sbSize4 = 32
 		fe.sbMask = 31
 	}
-	fe.sp = speedPreset(cfg.Speed)
+	fe.spInter = speedPreset(cfg.Speed)
+	fe.spIntra = speedPreset(cfg.Speed)
+	if cfg.Speed >= 6 {
+		// key frames are rare and expensive in bits: search them harder
+		fe.spIntra.modePrune = max(fe.spIntra.modePrune, 4)
+		fe.spIntra.txDepth = max(fe.spIntra.txDepth, 1)
+	}
+	fe.sp = fe.spInter
 	fe.threads = cfg.Threads
 	aw := alignUp(fe.miCols*4, 128)
 	ah := alignUp(fe.miRows*4, 128)
@@ -265,6 +275,10 @@ func (fe *frameEnc[P]) reconPlane(p int) ([]uint16, int, int) {
 
 func (fe *frameEnc[P]) setupFrame(fp *frameParams) {
 	fe.fp = fp
+	fe.sp = fe.spInter
+	if fp.frameIsIntra && fe.spIntra != nil {
+		fe.sp = fe.spIntra
+	}
 	fe.qIdx = fp.baseQIdx
 	fe.lossless = fp.codedLossless
 	bdIdx := (fe.bitDepth - 8) >> 1
@@ -285,6 +299,7 @@ func (fe *frameEnc[P]) setupFrame(fp *frameParams) {
 		numPlanes:      fe.numPlanes,
 		use128:         fe.seq.use128,
 	}
+	fe.setupScreen(fp)
 	if fp.codedLossless {
 		fp.txModeSelect = false
 	}
@@ -388,3 +403,12 @@ var stageTimes [8]time.Duration
 
 // StageTimes returns accumulated stage timings (GAV1N_TIMING debug).
 func StageTimes() [8]time.Duration { return stageTimes }
+
+// autoTileRowThreads is the number of row threads each automatic tile is
+// sized for (row-MT supplies the remaining parallelism).
+var autoTileRowThreads = func() int {
+	if v, err := strconv.Atoi(os.Getenv("GAV1N_TILEROWTH")); err == nil && v > 0 {
+		return v
+	}
+	return 2
+}()

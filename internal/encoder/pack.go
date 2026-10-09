@@ -172,7 +172,7 @@ func (w *sbWriter[P]) writeInterFrameModeInfo(blk *blockInfo, g *blockGeom, cdef
 	s.symbol(b2i(blk.isInter), c.IsInter[n.isInterCtx()][:])
 	if !blk.isInter {
 		s.symbol(blk.yMode, c.YMode[spec.Size_Group[blk.miSize]][:])
-		writeIntraModesTail(s, c, &fe.cfg, blk, g.hasChroma)
+		writeIntraModesTail(s, c, &fe.grid, &fe.cfg, blk, g.hasChroma)
 		writeTxSizeIntra(s, c, &fe.grid, &fe.cfg, blk)
 		return
 	}
@@ -186,6 +186,7 @@ func (w *sbWriter[P]) writeInterFrameModeInfo(blk *blockInfo, g *blockGeom, cdef
 			writeMv(s, c, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
 		}
 	}
+	fe.writeInterpFilter(s, c, blk)
 	if fe.cfg.txModeSelect && blk.miSize > spec.BLOCK_4X4 && !blk.skip && !fe.lossless {
 		writeVarTx(s, c, &fe.grid, blk)
 	}

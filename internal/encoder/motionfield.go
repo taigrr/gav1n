@@ -40,11 +40,8 @@ func (m *motionField) at(ref, y8, x8 int) (mv, bool) {
 
 func mfProjectMv(v mv, numDm int) mv {
 	const lim = (1 << 14) - 1
-	var out mv
-	for i := 0; i < 2; i++ {
-		out[i] = int32(mvClip3(-lim, lim, mvRound2Signed(int(v[i])*numDm, 14)))
-	}
-	return out
+	return mv{int32(min(max(round14(int(v[0])*numDm), -lim), lim)),
+		int32(min(max(round14(int(v[1])*numDm), -lim), lim))}
 }
 
 // getRelativeDist implements the spec get_relative_dist.
@@ -193,6 +190,13 @@ func mfProjectPos(v8, delta, dstSign, max8, maxOff8 int) (int, bool) {
 		return v8, false
 	}
 	return v8, true
+}
+
+// round14 is Round2Signed(x, 14).
+func round14(x int) int {
+	s := x >> 63
+	r := (((x ^ s) - s) + (1 << 13)) >> 14
+	return (r ^ s) - s
 }
 
 func mvAbs(v int) int {
