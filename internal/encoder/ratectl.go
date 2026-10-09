@@ -60,51 +60,55 @@ func stepFactor(kind rcFrameKind, layer int) float64 {
 	return f
 }
 
-// sizeWeight is the expected relative coded size of a frame kind/layer
-// versus an average inter frame (used to split the bit budget).
-func sizeWeight(kind rcFrameKind, layer int) float64 {
+const (
+	rcBuckets  = 7
+	rcRateExp  = 1.2
+	rcRateBase = 150.0
+)
+
+// bucketOf groups frames with similar rate behaviour.
+func bucketOf(kind rcFrameKind, layer int) int {
 	switch kind {
 	case rcKey:
-		return 7
+		return 0
 	case rcAltref:
-		return 3
-	case rcGolden:
-		return 2.2
+		return 1
+	case rcLeaf:
+		return 6
 	}
-	if layer < 1 {
-		layer = 1
-	}
-	w := math.Pow(0.8, float64(layer-1))
-	if kind == rcLeaf {
-		w *= 0.8
-	}
-	return w
+	return 1 + clampInt(layer, 1, 4)
 }
 
+var rcCorrPrior = [rcBuckets]float64{1, 0.5, 0.3, 0.2, 0.15, 0.12, 0.08}
+
+// rateControl: CQP/CRF use fixed per-kind step offsets around QIndex.
+// VBR/CBR steer one continuous base level qb; every frame's q is the same
+// per-kind step offset applied to qb, and qb is chosen so the modelled
+// bits per displayed frame (bits = corr[b]*pixels*A/qstep^1.2 per bucket,
+// weighted by how often each bucket is coded) meet the budget corrected
+// by the buffer level.
 type rateControl struct {
-	mode       int
-	baseQ      int
-	pixels     float64
-	frameBits  float64 // average target bits per frame
-	keyInt     int
-	corr       [rcNumKinds]float64
-	lastQ      [rcNumKinds]int
-	haveQ      [rcNumKinds]bool
-	buffer     float64 // bits; positive = under budget
-	bufTarget  float64
-	bufSize    float64
-	meanWeight float64
-	weightSum  float64
-	weightN    float64
-	prior      float64
-	avgCplx    float64
-	lastCplx   float64
-	frames     int
-}
+	mode      int
+	baseQ     int
+	pixels    float64
+	frameBits float64 // target bits per displayed frame
+	keyInt    int
 
-// bppEnumerator mirrors libaom's bits_per_mb enumerator scaled per pixel:
-// bits/pixel ≈ corr * enum / qstep.
-const bppEnumerator = 1500000.0 / 256.0 / 4.0
+	corr    [rcBuckets]float64
+	seen    [rcBuckets]bool
+	count   [rcBuckets]float64 // decayed coded-frame counts
+	shown   float64            // decayed displayed-frame count
+	qb      float64
+	started bool
+	updates int
+
+	buffer    float64 // bits; positive = under budget
+	bufTarget float64
+	bufSize   float64
+
+	avgCplx, lastCplx float64
+	lastBucket        int
+}
 
 func newRateControl(cfg *Config) *rateControl {
 	rc := &rateControl{
@@ -117,29 +121,26 @@ func newRateControl(cfg *Config) *rateControl {
 	if num <= 0 || den <= 0 {
 		num, den = 30, 1
 	}
-	rc.frameBits = float64(max(cfg.BitrateKbps, 1)) * 1000 * float64(den) / float64(num)
-	for i := range rc.corr {
-		rc.corr[i] = 1
-	}
-	rc.corr[rcKey] = 1.4
+	fps := float64(num) / float64(den)
+	rc.frameBits = float64(max(cfg.BitrateKbps, 1)) * 1000 / fps
+	rc.corr = rcCorrPrior
 	if rc.mode == RCCBR {
-		rc.bufSize = rc.frameBits * float64(num) / float64(den)
-		rc.bufTarget = rc.bufSize * 0.5
+		rc.bufSize = rc.frameBits * fps
+		rc.bufTarget = 0
 	} else {
-		rc.bufSize = rc.frameBits * 4 * float64(num) / float64(den)
+		rc.bufSize = rc.frameBits * fps * 4
 	}
-	rc.buffer = rc.bufTarget
-	// Initial mean weight guess: one key per KeyInt, rest inter at ~0.85.
+	// Prior frame mix: one key per KeyInt, the rest plain inter.
 	ki := float64(rc.keyInt)
-	if ki <= 0 {
-		ki = 150
+	if ki <= 0 || ki > 300 {
+		ki = 300
 	}
-	rc.meanWeight = (sizeWeight(rcKey, 0) + (ki-1)*0.85) / ki
-	rc.prior = rc.meanWeight
+	const priorN = 8
+	rc.shown = priorN
+	rc.count[0] = priorN / ki
+	rc.count[2] = priorN
 	return rc
 }
-
-func (rc *rateControl) meanWeight0() float64 { return rc.prior }
 
 func (rc *rateControl) cplxScale(complexity float64) float64 {
 	if complexity <= 0 || rc.avgCplx <= 0 {
@@ -148,12 +149,48 @@ func (rc *rateControl) cplxScale(complexity float64) float64 {
 	return math.Max(0.25, math.Min(4, complexity/rc.avgCplx))
 }
 
-// predictBits estimates coded bits at qindex q.
-func (rc *rateControl) predictBits(kind rcFrameKind, q int, cscale float64) float64 {
-	return rc.corr[kind] * bppEnumerator * rc.pixels * cscale / qstepOf(q)
+func (rc *rateControl) predictBits(b int, q int, cscale float64) float64 {
+	return rc.corr[b] * rcRateBase * rc.pixels * cscale / math.Pow(qstepOf(q), rcRateExp)
+}
+
+func qFromLevel(qb float64, kind rcFrameKind, layer int) int {
+	step := 4 * math.Exp(qb*math.Log(457.0)/255.0) * stepFactor(kind, layer)
+	return qindexForStep(step)
+}
+
+var bucketRep = [rcBuckets]struct {
+	kind  rcFrameKind
+	layer int
+}{{rcKey, 0}, {rcAltref, 0}, {rcInter, 1}, {rcInter, 2}, {rcInter, 3}, {rcInter, 4}, {rcLeaf, 4}}
+
+// expectedBits returns modelled bits per displayed frame at level qb.
+func (rc *rateControl) expectedBits(qb float64) float64 {
+	var sum float64
+	for b := range rcBuckets {
+		if rc.count[b] <= 0 {
+			continue
+		}
+		r := bucketRep[b]
+		sum += rc.count[b] / rc.shown * rc.predictBits(b, qFromLevel(qb, r.kind, r.layer), 1)
+	}
+	return sum
+}
+
+func (rc *rateControl) solveLevel(target float64) float64 {
+	lo, hi := 0.0, 255.0
+	for range 30 {
+		mid := (lo + hi) / 2
+		if rc.expectedBits(mid) > target {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return (lo + hi) / 2
 }
 
 func (rc *rateControl) frameQ(kind rcFrameKind, layer int, complexity float64) int {
+	rc.lastBucket = bucketOf(kind, layer)
 	if complexity > 0 {
 		rc.lastCplx = complexity
 		if rc.avgCplx <= 0 {
@@ -171,95 +208,99 @@ func (rc *rateControl) frameQ(kind rcFrameKind, layer int, complexity float64) i
 	}
 	step := qstepOf(rc.baseQ) * stepFactor(kind, layer)
 	if rc.mode == RCCRF && complexity > 0 && rc.avgCplx > 0 {
-		// Spend slightly more on complex frames (masking is weaker than the
-		// bits it would cost to keep them at equal step) — mild tweak.
 		step *= math.Pow(rc.cplxScale(complexity), 0.15)
 	}
 	return qindexForStep(step)
 }
 
 func (rc *rateControl) bitrateQ(kind rcFrameKind, layer int, complexity float64) int {
-	w := sizeWeight(kind, layer)
-	rc.weightSum += w
-	rc.weightN++
-	ki := float64(max(rc.keyInt, 30))
-	rc.meanWeight = (rc.meanWeight0()*ki + rc.weightSum) / (ki + rc.weightN)
-	target := rc.frameBits * w / rc.meanWeight
-	// Buffer feedback: correct the deviation over a horizon.
-	var horizon float64
+	horizon := rc.bufSize * 0.5
 	if rc.mode == RCCBR {
-		horizon = rc.bufSize * 0.25
-	} else {
-		horizon = rc.bufSize * 0.5
+		horizon = rc.bufSize * 0.4
 	}
 	adj := 1 + (rc.buffer-rc.bufTarget)/horizon
-	if rc.mode == RCCBR {
-		adj = math.Max(0.2, math.Min(2.0, adj))
+	adj = math.Max(0.3, math.Min(2.5, adj))
+	want := rc.solveLevel(rc.frameBits * adj)
+	if !rc.started {
+		rc.qb = want
+		rc.started = true
 	} else {
-		adj = math.Max(0.5, math.Min(1.5, adj))
-	}
-	target *= adj
-	if rc.mode == RCCBR {
-		// Never plan a frame larger than the remaining buffer headroom.
-		headroom := rc.buffer + rc.frameBits
-		if kind == rcKey {
-			headroom += rc.bufSize * 0.5
-		}
-		target = math.Min(target, math.Max(headroom, rc.frameBits*0.1))
-	}
-	target = math.Max(target, 64)
-	cs := rc.cplxScale(complexity)
-	// Solve corr*enum*pix*cs/qstep = target for qstep.
-	step := rc.corr[kind] * bppEnumerator * rc.pixels * cs / target
-	q := qindexForStep(step)
-	if rc.haveQ[kind] {
-		up, down := 12, 12
+		maxD := 1.5
 		if rc.mode == RCCBR {
-			up, down = 32, 16
-			if rc.buffer < 0 {
-				up = 64
+			maxD = 1.5
+			if rc.buffer < -rc.bufSize*0.5 {
+				maxD = 12
 			}
 		}
-		q = clampInt(q, rc.lastQ[kind]-down, rc.lastQ[kind]+up)
+		if rc.updates < 20 {
+			maxD = 10
+		}
+		rc.qb += math.Max(-maxD, math.Min(maxD, want-rc.qb))
+	}
+	q := qFromLevel(rc.qb, kind, layer)
+	if complexity > 0 && rc.avgCplx > 0 {
+		q = qindexForStep(qstepOf(q) * math.Pow(rc.cplxScale(complexity), 0.3))
 	}
 	return clampInt(q, 1, 255)
 }
 
-func (rc *rateControl) update(kind rcFrameKind, qIdx, bytes int) {
+func (rc *rateControl) tick(bits float64, shown bool) {
+	if !shown {
+		rc.buffer -= bits
+	} else {
+		rc.buffer += rc.frameBits - bits
+		const decay = 0.98
+		rc.shown = rc.shown*decay + 1
+		for b := range rc.count {
+			rc.count[b] *= decay
+		}
+	}
+	if rc.buffer > rc.bufSize {
+		rc.buffer = rc.bufSize
+	}
+	if rc.buffer < -2*rc.bufSize {
+		rc.buffer = -2 * rc.bufSize
+	}
+}
+
+// showExisting accounts a show_existing_frame header (a displayed frame).
+func (rc *rateControl) showExisting(bytes int) {
+	if rc.mode == RCVBR || rc.mode == RCCBR {
+		rc.tick(float64(bytes*8), true)
+	}
+}
+
+// update reports the coded size of the frame from the last frameQ call;
+// show tells whether it was displayed (hidden frames consume budget only).
+func (rc *rateControl) update(kind rcFrameKind, qIdx, bytes int, show bool) {
 	bits := float64(bytes * 8)
-	rc.frames++
 	if rc.lastCplx > 0 {
 		rc.avgCplx += (rc.lastCplx - rc.avgCplx) * 0.1
 	}
 	if rc.mode != RCVBR && rc.mode != RCCBR {
 		return
 	}
+	rc.updates++
+	b := rc.lastBucket
 	q := clampInt(qIdx, 1, 255)
-	pred := rc.predictBits(kind, q, rc.cplxScale(rc.lastCplx))
+	pred := rc.predictBits(b, q, rc.cplxScale(rc.lastCplx))
 	if pred > 0 && bits > 0 {
-		ratio := math.Max(0.1, math.Min(10, bits/pred))
-		damp := 0.5
-		if !rc.haveQ[kind] {
+		ratio := math.Max(0.05, math.Min(20, bits/pred))
+		damp := 0.35
+		if !rc.seen[b] {
 			damp = 1
 		}
-		c := rc.corr[kind] * math.Pow(ratio, damp)
-		rc.corr[kind] = math.Max(0.02, math.Min(50, c))
-		// Propagate inter-family learning to unseen inter kinds.
-		if kind != rcKey {
-			for k := rcInter; k < rcNumKinds; k++ {
-				if !rc.haveQ[k] {
-					rc.corr[k] = rc.corr[kind]
+		rc.corr[b] = math.Max(1e-4, math.Min(100, rc.corr[b]*math.Pow(ratio, damp)))
+		if !rc.seen[b] {
+			// Unseen buckets inherit the observed scale.
+			for o := range rcBuckets {
+				if !rc.seen[o] && o != b {
+					rc.corr[o] = rcCorrPrior[o] / rcCorrPrior[b] * rc.corr[b]
 				}
 			}
 		}
+		rc.seen[b] = true
 	}
-	rc.lastQ[kind] = q
-	rc.haveQ[kind] = true
-	rc.buffer += rc.frameBits - bits
-	if rc.buffer > rc.bufSize {
-		rc.buffer = rc.bufSize
-	}
-	if rc.mode == RCVBR && rc.buffer < -rc.bufSize {
-		rc.buffer = -rc.bufSize
-	}
+	rc.count[b]++
+	rc.tick(bits, show)
 }

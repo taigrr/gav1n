@@ -3,6 +3,8 @@ package encoder
 import (
 	"github.com/taigrr/gav1n/internal/dsp/lf"
 	"github.com/taigrr/gav1n/internal/spec"
+	"slices"
+	"sync"
 )
 
 // buildLfTx fills the per-plane transform size maps used by the deblocking
@@ -167,40 +169,75 @@ func (fe *frameEnc[P]) pickLoopFilter() {
 		return
 	}
 	fe.buildLfTx()
+	var bufMu sync.Mutex
+	var bufs [3][][]P
+	getBuf := func(plane int) []P {
+		bufMu.Lock()
+		defer bufMu.Unlock()
+		if n := len(bufs[plane]); n > 0 {
+			b := bufs[plane][n-1]
+			bufs[plane] = bufs[plane][:n-1]
+			return b
+		}
+		return make([]P, len(fe.rec[plane].pix))
+	}
+	putBuf := func(plane int, b []P) {
+		bufMu.Lock()
+		bufs[plane] = append(bufs[plane], b)
+		bufMu.Unlock()
+	}
 	try := func(plane int, lvls *[4]int, passes int) int64 {
 		rp := &fe.rec[plane]
-		tmp := fe.lfScratch[plane]
+		tmp := getBuf(plane)
 		copy(tmp, rp.pix)
 		fe.deblockPlane(tmp, rp.stride, plane, lvls, passes)
-		return fe.planeSSE(plane, tmp, rp.stride)
+		d := fe.planeSSE(plane, tmp, rp.stride)
+		putBuf(plane, tmp)
+		return d
 	}
 	guess := min(max(int(float64(fe.qIdx)*0.3)-4, 0), 63)
 	search := func(plane int, idx []int, passes int) int {
-		var lv [4]int
-		eval := func(l int) int64 {
-			for _, i := range idx {
-				lv[i] = l
+		evalSet := func(levels []int) []int64 {
+			out := make([]int64, len(levels))
+			var wg sync.WaitGroup
+			for i, l := range levels {
+				wg.Add(1)
+				go func(i, l int) {
+					defer wg.Done()
+					var lv [4]int
+					for _, k := range idx {
+						lv[k] = l
+					}
+					out[i] = try(plane, &lv, passes)
+				}(i, l)
 			}
-			return try(plane, &lv, passes)
+			wg.Wait()
+			return out
 		}
-		best := guess
-		bestSSE := eval(best)
-		if s := eval(0); s <= bestSSE {
-			best, bestSSE = 0, s
+		var first []int
+		for _, l := range []int{guess, 0, guess - 16, guess - 8, guess + 8, guess + 16} {
+			if l >= 0 && l <= 63 && !slices.Contains(first, l) {
+				first = append(first, l)
+			}
 		}
-		for step := 8; step >= 1; step >>= 1 {
-			for {
-				moved := false
-				for _, cand := range []int{best - step, best + step} {
-					if cand < 0 || cand > 63 {
-						continue
-					}
-					if s := eval(cand); s < bestSSE {
-						best, bestSSE, moved = cand, s, true
-					}
+		res := evalSet(first)
+		best, bestSSE := first[0], res[0]
+		for i := range first {
+			if res[i] < bestSSE || (res[i] == bestSSE && first[i] < best) {
+				best, bestSSE = first[i], res[i]
+			}
+		}
+		for step := 4; step >= 1; step >>= 1 {
+			var cs []int
+			for _, l := range []int{best - step, best + step} {
+				if l >= 0 && l <= 63 {
+					cs = append(cs, l)
 				}
-				if !moved {
-					break
+			}
+			r := evalSet(cs)
+			for i := range cs {
+				if r[i] < bestSSE {
+					best, bestSSE = cs[i], r[i]
 				}
 			}
 		}
@@ -211,18 +248,34 @@ func (fe *frameEnc[P]) pickLoopFilter() {
 			fe.lfScratch[p] = make([]P, len(fe.rec[p].pix))
 		}
 	}
+	var lu, lv2 int
+	var wg sync.WaitGroup
+	if fe.numPlanes > 1 && fe.threads != 1 {
+		wg.Add(2)
+		go func() { defer wg.Done(); lu = search(1, []int{2}, 3) }()
+		go func() { defer wg.Done(); lv2 = search(2, []int{3}, 3) }()
+	}
 	l0 := search(0, []int{0, 1}, 3)
+	wg.Wait()
 	fp.lfLevel[0], fp.lfLevel[1] = l0, l0
 	if fe.numPlanes > 1 && (fp.lfLevel[0] != 0 || fp.lfLevel[1] != 0) {
-		fp.lfLevel[2] = search(1, []int{2}, 3)
-		fp.lfLevel[3] = search(2, []int{3}, 3)
+		if fe.threads == 1 {
+			lu = search(1, []int{2}, 3)
+			lv2 = search(2, []int{3}, 3)
+		}
+		fp.lfLevel[2], fp.lfLevel[3] = lu, lv2
 	}
 	lv := fp.lfLevel
 	for p := 0; p < fe.numPlanes; p++ {
 		if p > 0 && lv[p+1] == 0 {
 			continue
 		}
-		rp := &fe.rec[p]
-		fe.deblockPlane(rp.pix, rp.stride, p, &lv, 3)
+		wg.Add(1)
+		go func(p int) {
+			defer wg.Done()
+			rp := &fe.rec[p]
+			fe.deblockPlane(rp.pix, rp.stride, p, &lv, 3)
+		}(p)
 	}
+	wg.Wait()
 }

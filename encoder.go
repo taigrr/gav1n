@@ -57,6 +57,10 @@ type EncoderOptions struct {
 	FrameRateNum, FrameRateDen int
 	// Color is written into the sequence header when any field is non-zero.
 	Color ColorInfo
+	// GopSize is the hierarchical mini-GOP length (frames between altrefs);
+	// 0 selects the default (16). LowDelay disables frame reordering.
+	GopSize  int
+	LowDelay bool
 }
 
 // Packet is one coded temporal unit.
@@ -134,6 +138,13 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	}
 	subX, subY := o.Format.subsampling()
 	c := o.Color
+	gop := o.GopSize
+	if gop <= 0 {
+		gop = 16
+	}
+	if o.LowDelay {
+		gop = 1
+	}
 	cfg := encoder.Config{
 		Width: o.Width, Height: o.Height, BitDepth: o.BitDepth,
 		SubX: subX, SubY: subY, Mono: o.Format == Chroma400,
@@ -141,6 +152,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		RateControl: rc, BitrateKbps: o.BitrateKbps,
 		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
 		Threads:        o.Threads,
+		GopSize:        gop,
 		ColorDescribed: c.Primaries != 0 || c.Transfer != 0 || c.Matrix != 0,
 		Primaries:      c.Primaries, Transfer: c.Transfer, Matrix: c.Matrix,
 		ChromaSamplePosition: c.ChromaSamplePosition,

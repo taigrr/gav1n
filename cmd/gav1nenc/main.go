@@ -45,6 +45,8 @@ func main() {
 	doPSNR := flag.Bool("psnr", false, "print per-frame and average PSNR")
 	quiet := flag.Bool("q", false, "quiet")
 	cpuprofile := flag.String("cpuprofile", "", "write CPU profile to file")
+	gopSize := flag.Int("gop", 16, "hierarchical mini-GOP size (altref distance)")
+	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	flag.Parse()
 	if *cpuprofile != "" {
 		pf, err := os.Create(*cpuprofile)
@@ -68,6 +70,7 @@ func main() {
 	opts := gav1n.EncoderOptions{
 		Speed: *speed, Quality: *cq, Lossless: *lossless,
 		BitrateKbps: *bitrate, KeyframeInterval: *kf, Threads: *threads,
+		GopSize: *gopSize, LowDelay: *lag == 0 || *gopSize == 1,
 	}
 	if *speed == 0 {
 		opts.Speed = 1

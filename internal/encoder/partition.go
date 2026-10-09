@@ -26,6 +26,7 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 	bestJ := int64(math.MaxInt64)
 	bestP := -1
 	splitSize := int(spec.Partition_Subsize[spec.PARTITION_SPLIT][bsize])
+	noneSkip, horzUseful, vertUseful := false, true, true
 	try := func(p int) {
 		if fe.numPlanes > 1 && spec.Subsampled_Size[spec.Partition_Subsize[p][bsize]][fe.subX][fe.subY] == spec.BLOCK_INVALID {
 			return
@@ -38,6 +39,21 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 			return
 		}
 		j += fe.evalPartition(r, c, bsize, p, half, hasRows, hasCols, depth+1, bestJ-j)
+		if p == spec.PARTITION_NONE && len(fe.blocks) > 0 {
+			noneSkip = fe.blocks[len(fe.blocks)-1].skip
+			if fe.sp.rectPrune {
+				x, y := c*4, r*4
+				bw, bh := blockWidth(bsize), blockHeight(bsize)
+				rp := &fe.rec[0]
+				q := func(dx, dy, w, h int) int64 {
+					return fe.sseClip(0, x+dx, y+dy, w, h, rp.pix[(y+dy)*rp.stride+x+dx:], rp.stride)
+				}
+				top, bot := q(0, 0, bw, bh/2), q(0, bh/2, bw, bh/2)
+				left, right := q(0, 0, bw/2, bh), q(bw/2, 0, bw/2, bh)
+				ratio := func(a, b int64) bool { return a > 2*b+64 || b > 2*a+64 }
+				horzUseful, vertUseful = ratio(top, bot), ratio(left, right)
+			}
+		}
 		if j < bestJ {
 			bestJ, bestP = j, p
 			best.save(fe, r, c, bsize, 7, true, entry)
@@ -48,12 +64,15 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 	case hasRows && hasCols:
 		if bsize <= fe.sp.maxBsize {
 			try(spec.PARTITION_NONE)
-			if fe.sp.rect {
+			rectOK := fe.sp.rect || (fe.sp.rectPrune && !noneSkip)
+			if rectOK && (!fe.sp.rectPrune || horzUseful) {
 				try(spec.PARTITION_HORZ)
+			}
+			if rectOK && (!fe.sp.rectPrune || vertUseful) {
 				try(spec.PARTITION_VERT)
 			}
 		}
-		if canSplit || bestP < 0 {
+		if (canSplit || bestP < 0) && !(fe.sp.skipSplitIfSkip && noneSkip && bestP == spec.PARTITION_NONE && bsize <= spec.BLOCK_32X32) {
 			try(spec.PARTITION_SPLIT)
 		}
 	case hasCols:

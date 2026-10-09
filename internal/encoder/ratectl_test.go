@@ -58,7 +58,7 @@ func runRC(t *testing.T, mode int, n int) (*rateControl, float64, float64, float
 			t.Fatalf("q out of range %d", q)
 		}
 		b := sim.bytes(kind, q, cplx)
-		rc.update(kind, q, b)
+		rc.update(kind, q, b, true)
 		total += float64(b * 8)
 		if i > 30 {
 			minBuf = math.Min(minBuf, rc.buffer)
@@ -95,7 +95,7 @@ func TestRateControlCQPStable(t *testing.T) {
 		t.Fatalf("offsets key=%d alt=%d l1=%d l3=%d", key, alt, l1, l3)
 	}
 	for i := 0; i < 10; i++ {
-		rc.update(rcKey, key, 1000*i)
+		rc.update(rcKey, key, 1000*i, true)
 		if rc.frameQ(rcKey, 0, 0) != key || rc.frameQ(rcLeaf, 3, 0) != l3 {
 			t.Fatal("CQP not stable")
 		}

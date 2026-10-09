@@ -30,6 +30,7 @@ func (fe *frameEnc[P]) searchTile(fp *frameParams, tr, tc int, frameCDF *CDFCont
 	nCols := (fe.grid.tileCol1 - fe.grid.tileCol0 + fe.sbSize4 - 1) / fe.sbSize4
 	rowCDF := make([]CDFContext, len(rows)+1)
 	rowCDF[0] = *frameCDF
+	rowWorkers = min(rowWorkers, (nCols+1)/2, len(rows))
 	if rowWorkers <= 1 || len(rows) < 2 {
 		for i, r := range rows {
 			fe.searchRow(r, i, nCols, rowCDF, nil)
@@ -68,9 +69,10 @@ func (fe *frameEnc[P]) searchRow(r, ri, nCols int, rowCDF []CDFContext, sync *ro
 }
 
 type rowSync struct {
-	mu   sync.Mutex
-	cond *sync.Cond
-	prog []int
+	mu      sync.Mutex
+	cond    *sync.Cond
+	prog    []int
+	waiting []int // number of goroutines waiting on each row
 }
 
 func (s *rowSync) wait(row, n int) {
@@ -79,7 +81,9 @@ func (s *rowSync) wait(row, n int) {
 	}
 	s.mu.Lock()
 	for s.prog[row] < n {
+		s.waiting[row]++
 		s.cond.Wait()
+		s.waiting[row]--
 	}
 	s.mu.Unlock()
 }
@@ -87,12 +91,15 @@ func (s *rowSync) wait(row, n int) {
 func (s *rowSync) done(row, n int) {
 	s.mu.Lock()
 	s.prog[row] = n
+	w := s.waiting[row]
 	s.mu.Unlock()
-	s.cond.Broadcast()
+	if w > 0 {
+		s.cond.Broadcast()
+	}
 }
 
 func (fe *frameEnc[P]) searchRowsParallel(fp *frameParams, rows []int, nCols int, rowCDF []CDFContext, nw int) {
-	rs := &rowSync{prog: make([]int, len(rows))}
+	rs := &rowSync{prog: make([]int, len(rows)), waiting: make([]int, len(rows))}
 	rs.cond = sync.NewCond(&rs.mu)
 	for len(fe.rowWorkerPool) < nw {
 		fe.rowWorkerPool = append(fe.rowWorkerPool, &frameEnc[P]{})

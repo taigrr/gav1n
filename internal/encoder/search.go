@@ -39,6 +39,8 @@ type speedCfg struct {
 	intraPrune      bool
 	lateSubpel      bool
 	lateTxType      bool
+	rectPrune       bool
+	skipSplitIfSkip bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -109,6 +111,7 @@ func speedPreset(speed int) *speedCfg {
 		s.interFullRD = []int{3, 2, 1}[min(speed-8, 2)]
 		s.intraPrune = true
 		s.lateTxType = speed >= 9
+		s.skipSplitIfSkip = speed >= 9
 	}
 	if speed >= 9 {
 		s.meRange = 4
@@ -140,6 +143,10 @@ func speedPreset(speed int) *speedCfg {
 				s.interTxSplit = n
 			case "intraprune":
 				s.intraPrune = n != 0
+			case "rectprune":
+				s.rectPrune = n != 0
+			case "skipsplit":
+				s.skipSplitIfSkip = n != 0
 			case "latetx":
 				s.lateTxType = n != 0
 			case "late":

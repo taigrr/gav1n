@@ -46,7 +46,7 @@ func TestClip(t *testing.T) {
 		t.Skip("only 8-bit 420 here")
 	}
 	enc, err := New(Config{Width: h.Width, Height: h.Height, BitDepth: 8, SubX: 1, SubY: 1, Speed: speed, QIndex: q,
-		KeyInt: envInt("GAV1N_KEYINT", 0), GopSize: envInt("GAV1N_GOP", 0), KeepRecon: true})
+		KeyInt: envInt("GAV1N_KEYINT", 0), GopSize: envInt("GAV1N_GOP", 0), KeepRecon: true, Threads: envInt("GAV1N_THREADS", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}

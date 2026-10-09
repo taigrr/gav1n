@@ -429,7 +429,7 @@ func (e *Encoder) baseFrameParams(d int) *frameParams {
 		tileRowsLog2:  e.cfg.TileRowsLog2,
 		tileSizeBytes: 4,
 		orderHint:     d & ((1 << uint(e.seq.orderHintBits)) - 1),
-		interpFilter:  spec.EIGHTTAP,
+		interpFilter:  interpDefault,
 	}
 	fp.miCols = 2 * ((e.cfg.Width + 7) >> 3)
 	fp.miRows = 2 * ((e.cfg.Height + 7) >> 3)
@@ -457,7 +457,7 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	} else {
 		fp.baseQIdx = e.layerQ(key, layer)
 	}
-	if fp.baseQIdx > 0 && e.tplActive && !key {
+	if fp.baseQIdx > 0 && e.tplActive && !key && e.rc == nil {
 		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
 	}
 	fp.codedLossless = fp.baseQIdx == 0 && e.cfg.QIndex == 0
@@ -489,7 +489,7 @@ func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		return Packet{}, err
 	}
 	if e.rc != nil {
-		e.rc.update(kind, fp.baseQIdx, len(payload))
+		e.rc.update(kind, fp.baseQIdx, len(payload), show)
 	}
 	if os.Getenv("GAV1N_FRAMEDBG") != "" {
 		fmt.Fprintf(os.Stderr, "frame disp %d layer %d show %v q %d bytes %d\n", d, layer, show, fp.baseQIdx, len(payload))
@@ -541,6 +541,9 @@ func (e *Encoder) showExisting(pts int64, d int) Packet {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
 	}
 	g.tu = writeOBU(g.tu, obuFrameHeader, w.Bytes())
+	if e.rc != nil {
+		e.rc.showExisting(len(w.Bytes()) + 2)
+	}
 	if e.cfg.KeepRecon {
 		var r [3][]uint16
 		for p := 0; p < e.seq.numPlanes; p++ {
@@ -559,4 +562,13 @@ var layerOffsets = func() [5]int {
 		fmt.Sscanf(v, "%d,%d,%d,%d,%d", &o[0], &o[1], &o[2], &o[3], &o[4])
 	}
 	return o
+}()
+
+var interpDefault = func() int {
+	if v := os.Getenv("GAV1N_INTERP"); v != "" {
+		n := 0
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
+	return spec.EIGHTTAP
 }()
