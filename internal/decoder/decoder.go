@@ -68,6 +68,16 @@ type Options struct {
 	// ParseOnly skips reconstruction (benchmarking the entropy decoding
 	// critical path); output frames contain garbage.
 	ParseOnly bool
+
+	// LargeScaleTile enables decoding of tile list OBUs (spec 7.3): decoded
+	// frames become anchor frames, a frame header OBU without tile data is
+	// the camera frame header, and each tile list OBU produces output.
+	LargeScaleTile bool
+	// AnchorFrames, if > 0, is the number of leading decoded frames used as
+	// anchor frames; the next frame header is then the camera frame header.
+	AnchorFrames int
+	// TileListOutput selects the output of decoded tile lists.
+	TileListOutput TileListOutput
 }
 
 // Decoder holds the full AV1 decoding state.
@@ -111,6 +121,9 @@ type Decoder struct {
 	wmu         sync.Mutex
 	free        []*Decoder
 	err         error
+
+	lst     largeScaleState
+	obuRest []byte // data following the OBU being decoded
 }
 
 // New returns a Decoder.
@@ -129,6 +142,10 @@ func (d *Decoder) Decode(data []byte) error {
 	// the unit (the highest layer) is output.
 	first := len(d.pending)
 	defer func() {
+		if d.lst.multiOut {
+			d.lst.multiOut = false
+			return
+		}
 		if !d.opts.AllLayers && len(d.pending)-first > 1 {
 			for _, p := range d.pending[first : len(d.pending)-1] {
 				p.task.release()
@@ -179,6 +196,7 @@ func (d *Decoder) Decode(data []byte) error {
 			}
 		}
 		d.temporalID, d.spatialID = tid, sid
+		d.obuRest = data
 		if err := d.decodeOBU(obuType, payload); err != nil {
 			return err
 		}
@@ -203,11 +221,17 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 		if d.seenFrameHeader {
 			return nil // frame_header_copy
 		}
+		if obuType == obuFrameHeader && d.lstIsCameraHeader(d.obuRest) {
+			return d.cameraHeaderOBU(payload)
+		}
 		r := bitio.NewReader(payload)
 		return d.frameHeaderOBU(r)
 	case obuFrame:
 		if d.seq == nil {
 			return invalidf("frame before sequence header")
+		}
+		if done, err := d.lstFrameOBU(payload); done || err != nil {
+			return err
 		}
 		r := bitio.NewReader(payload)
 		if err := d.frameHeaderOBU(r); err != nil {
@@ -221,7 +245,7 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 		}
 		return d.tileGroupOBU(payload)
 	case obuTileList:
-		return ErrUnsupported
+		return d.tileListOBU(payload)
 	}
 	return nil
 }

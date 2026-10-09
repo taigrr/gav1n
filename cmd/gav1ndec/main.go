@@ -67,7 +67,18 @@ func main() {
 	threads := flag.Int("threads", 0, "worker threads (0 = all CPUs)")
 	annexb := flag.Bool("annexb", false, "input is an Annex B bitstream (same as -format annexb)")
 	format := flag.String("format", "auto", "input format: auto, ivf, annexb, obu (raw low-overhead)")
+	largeScale := flag.Bool("largescale", false, "large scale tile decoding: decode tile list OBUs against anchor frames")
+	anchors := flag.Int("anchors", 0, "with -largescale: number of leading frames that are anchor frames (0 = all frames before the camera frame header)")
+	tileList := flag.String("tilelist", "frame", "with -largescale: tile list output, frame (one frame per tile list) or tiles (one frame per tile)")
 	flag.Parse()
+	tlOut := gav1n.TileListFrame
+	switch *tileList {
+	case "frame":
+	case "tiles":
+		tlOut = gav1n.TileListTiles
+	default:
+		log.Fatalf("unknown -tilelist %q", *tileList)
+	}
 	if *annexb {
 		*format = "annexb"
 	}
@@ -103,10 +114,12 @@ func main() {
 		defer w.Flush()
 		y4m = len(*out) > 4 && (*out)[len(*out)-4:] == ".y4m"
 	}
-	dec, _ := gav1n.NewDecoder(gav1n.DecoderOptions{Format: gav1n.FormatLowOverhead, DisableFilmGrain: *noGrain, Threads: *threads})
+	dec, _ := gav1n.NewDecoder(gav1n.DecoderOptions{Format: gav1n.FormatLowOverhead, DisableFilmGrain: *noGrain, Threads: *threads,
+		LargeScaleTile: *largeScale, AnchorFrames: *anchors, TileListOutput: tlOut})
 	start := time.Now()
 	n := 0
 	headerDone := false
+	var y4mW, y4mH int
 	drain := func() {
 		for {
 			f, err := dec.NextFrame()
@@ -120,6 +133,10 @@ func main() {
 				if y4m && !headerDone {
 					writeY4MHeader(w, f)
 					headerDone = true
+					y4mW, y4mH = f.Width, f.Height
+				}
+				if y4m && (f.Width != y4mW || f.Height != y4mH) {
+					log.Fatalf("frame %d is %dx%d but the y4m stream is %dx%d; use raw output", n, f.Width, f.Height, y4mW, y4mH)
 				}
 				if y4m {
 					w.WriteString("FRAME\n")

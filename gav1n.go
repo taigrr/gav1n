@@ -16,6 +16,7 @@ package gav1n
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"sync"
 
@@ -87,6 +88,7 @@ type Frame struct {
 	PTS                       int64
 
 	release func()
+	src     *decoder.Frame // decoded frame behind the planes (before film grain)
 }
 
 // Release returns the frame's buffers. The frame must not be used after.
@@ -200,7 +202,34 @@ type DecoderOptions struct {
 	AllLayers bool
 	// DisableFilmGrain skips film grain synthesis on output.
 	DisableFilmGrain bool
+
+	// LargeScaleTile enables large scale tile decoding (spec 7.3, Annex D):
+	// frames decoded normally become the anchor frames, a frame OBU or frame
+	// header OBU carrying no tile data is the camera frame header, and every
+	// tile list OBU is then decoded against the anchors and output as
+	// selected by TileListOutput. Without it, tile list OBUs fail with
+	// ErrUnsupported.
+	LargeScaleTile bool
+	// AnchorFrames, if > 0, is the number of leading decoded frames used as
+	// anchor frames (anchor_frame_idx 0..AnchorFrames-1); the next frame
+	// header is the camera frame header. With 0, all decoded frames (up to
+	// 128) are anchors. See also Decoder.SetAnchorFrames.
+	AnchorFrames int
+	// TileListOutput selects how decoded tile lists are output.
+	TileListOutput TileListOutput
 }
+
+// TileListOutput selects the output of large scale tile decoding.
+type TileListOutput int
+
+const (
+	// TileListFrame outputs one frame per tile list OBU, with the decoded
+	// tiles in raster order; samples not covered by a tile are zero.
+	TileListFrame TileListOutput = TileListOutput(decoder.TileListFrame)
+	// TileListTiles outputs each decoded tile as its own frame, in tile list
+	// order (writing them back to back gives libaom's "YUV1D" layout).
+	TileListTiles TileListOutput = TileListOutput(decoder.TileListTiles)
+)
 
 // Decoder decodes an AV1 bitstream.
 type Decoder struct {
@@ -223,7 +252,11 @@ func NewDecoder(opts DecoderOptions) (*Decoder, error) {
 	return &Decoder{
 		opts:   opts,
 		format: opts.Format,
-		d:      decoder.New(decoder.Options{OperatingPoint: opts.OperatingPoint, AllLayers: opts.AllLayers, Threads: opts.Threads}),
+		d: decoder.New(decoder.Options{
+			OperatingPoint: opts.OperatingPoint, AllLayers: opts.AllLayers, Threads: opts.Threads,
+			LargeScaleTile: opts.LargeScaleTile, AnchorFrames: opts.AnchorFrames,
+			TileListOutput: decoder.TileListOutput(opts.TileListOutput),
+		}),
 	}, nil
 }
 
@@ -293,7 +326,33 @@ func (d *Decoder) NextFrame() (*Frame, error) {
 	ef := exportFrame(f, o.Seq, grain)
 	src := o.Frame
 	ef.release = src.Unref
+	ef.src = src
 	return ef, nil
+}
+
+// SetAnchorFrames supplies the large scale tile anchor frames
+// (AnchorFrames[i] = frames[i]) instead of collecting decoded frames. The
+// frames must come from NextFrame (of any Decoder) and match the camera
+// frame's size and format; the decoder keeps its own references, so the
+// caller may Release them afterwards. Passing nil reverts to collecting
+// decoded frames.
+func (d *Decoder) SetAnchorFrames(frames []*Frame) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return ErrClosed
+	}
+	var in []*decoder.Frame
+	if frames != nil {
+		in = make([]*decoder.Frame, len(frames))
+		for i, f := range frames {
+			if f == nil || f.src == nil || f.release == nil {
+				return fmt.Errorf("%w: anchor frame %d is not a live decoded frame", ErrUnsupported, i)
+			}
+			in[i] = f.src
+		}
+	}
+	return d.d.SetAnchorFrames(in)
 }
 
 // Flush waits for all frames still being decoded so that NextFrame can
@@ -320,6 +379,8 @@ func (d *Decoder) Reset() {
 func (d *Decoder) Close() error {
 	d.mu.Lock()
 	d.closed = true
+	d.d.Drain()
+	d.d.ResetLargeScale()
 	releaseOutputs(d.queue)
 	d.queue = nil
 	d.mu.Unlock()

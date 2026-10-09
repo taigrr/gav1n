@@ -177,6 +177,7 @@ func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
 		task.acquire()
 		d.pending = append(d.pending, pendingOut{task: task, grain: fh.FilmGrain, applyGrain: fh.FilmGrain.ApplyGrain, seq: d.seq})
 	}
+	d.lstNoteFrame(task)
 	d.w, d.task = w, task
 	d.tileJobs = nil
 	d.frameNum++

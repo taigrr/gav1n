@@ -43,6 +43,30 @@ for {
 }
 ```
 
+### Large scale tile decoding
+
+Tile list OBUs (spec section 7.3, Annex D) are decoded when
+`DecoderOptions.LargeScaleTile` is set. Frames decoded normally become the
+anchor frames, a frame OBU without tile data is the camera frame header, and
+each tile list OBU is then decoded against the anchors:
+
+```go
+dec, _ := gav1n.NewDecoder(gav1n.DecoderOptions{
+	LargeScaleTile: true,
+	AnchorFrames:   4,                   // optional: first 4 frames are anchors
+	TileListOutput: gav1n.TileListFrame, // or gav1n.TileListTiles
+})
+```
+
+`TileListFrame` outputs one frame per tile list with the tiles in raster
+order; `TileListTiles` outputs every tile as its own frame. Anchors can also
+be supplied with `dec.SetAnchorFrames(frames)`. Output is bit-exact with
+libaom's `lightfield_tile_list_decoder`. From the command line:
+
+```sh
+gav1ndec -largescale [-anchors 4] [-tilelist frame|tiles] -o out.yuv tile_list.ivf
+```
+
 ## Building with SIMD
 
 ```sh
