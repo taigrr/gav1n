@@ -215,13 +215,21 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 		out = append(out, pk)
 	}
 	if len(q) > 1 && e.tfStrength() > 0 {
-		// temporal filter of the altref source using preceding frames
+		// temporal filtering of hidden (altref) sources using neighbours
 		n := len(q)
-		lo := max(0, n-1-e.tfFrames())
-		frames := pics[lo:n]
-		if f := temporalFilter(sc, frames, len(frames)-1, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
-			e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.cfg.QIndex, e.cfg.Speed); f != nil {
-			pics[n-1] = f
+		k := e.tfFrames()
+		orig := append([]*Picture(nil), pics...)
+		for _, st := range plan {
+			if !st.hidden || st.layer > e.tfMaxLayer() {
+				continue
+			}
+			lo := max(0, st.idx-k)
+			hi := min(n, st.idx+k+1)
+			frames := orig[lo:hi]
+			if f := temporalFilter(sc, frames, st.idx-lo, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
+				e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.cfg.QIndex, e.cfg.Speed); f != nil {
+				pics[st.idx] = f
+			}
 		}
 	}
 	stageTimes[4] += time.Since(tt)
@@ -259,14 +267,24 @@ func (e *Encoder) tfStrength() int {
 	if e.cfg.QIndex == 0 || os.Getenv("GAV1N_NOTF") != "" {
 		return 0
 	}
+	if v := os.Getenv("GAV1N_TFSTR"); v != "" {
+		n := 5
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
 	return 5
 }
 
 func (e *Encoder) tfFrames() int {
-	if e.cfg.Speed >= 8 {
-		return 2
+	if v := os.Getenv("GAV1N_TFFRAMES"); v != "" {
+		n := 2
+		fmt.Sscanf(v, "%d", &n)
+		return n
 	}
-	return 3
+	if e.cfg.Speed >= 9 {
+		return 3
+	}
+	return 6
 }
 
 // applyTPL runs the TPL model over the GOP (index 0 = previous anchor) and
@@ -575,6 +593,12 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 			fp.refreshFlags = 0
 		}
 	}
+	switch kind {
+	case rcLeaf:
+		fp.lambdaPct = lambdaLeafPct
+	case rcKey, rcAltref:
+		fp.lambdaPct = lambdaAnchorPct
+	}
 	// reference handles seen by this frame, and the handle it produces
 	fp.refPics = e.dpbRefs
 	if fp.refreshFlags != 0 {
@@ -821,4 +845,19 @@ func (e *Encoder) runJobs(jobs []*frameJob) {
 	for _, c := range e.cores[:nf] {
 		c.setThreads(th)
 	}
+}
+
+var lambdaLeafPct, lambdaAnchorPct = func() (int, int) {
+	l, a := 130, 80
+	fmt.Sscanf(os.Getenv("GAV1N_LAMLEAF"), "%d", &l)
+	fmt.Sscanf(os.Getenv("GAV1N_LAMANCHOR"), "%d", &a)
+	return l, a
+}()
+
+func (e *Encoder) tfMaxLayer() int {
+	n := 0
+	if v := os.Getenv("GAV1N_TFLAYER"); v != "" {
+		fmt.Sscanf(v, "%d", &n)
+	}
+	return n
 }

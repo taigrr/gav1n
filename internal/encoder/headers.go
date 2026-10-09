@@ -185,6 +185,7 @@ type frameParams struct {
 	lrUnitShift    int
 	lrUVShift      int
 	activeRefs     []int
+	lambdaPct      int                      // lambda scale in percent (0 = 100)
 	refPics        [spec.NUM_REF_FRAMES]any // reference handles (*refPic[P])
 	outRef         any                      // handle produced by this frame (nil if no refresh)
 

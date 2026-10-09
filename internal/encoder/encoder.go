@@ -300,6 +300,9 @@ func (fe *frameEnc[P]) setupFrame(fp *frameParams) {
 		fe.acQ[p] = int(spec.Ac_Qlookup[bdIdx][min(max(fe.qIdx+dq[p][1], 0), 255)])
 	}
 	fe.lambda = lambdaFor(fe.qIdx, fe.bitDepth)
+	if fp.lambdaPct > 0 {
+		fe.lambda = max(fe.lambda*int64(fp.lambdaPct)/100, 1)
+	}
 	fe.cfg = frameCfg{
 		txModeSelect:   fp.txModeSelect && !fp.codedLossless,
 		enableFilterIn: fe.seq.filterIntra,
