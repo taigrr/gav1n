@@ -1,6 +1,7 @@
 package encoder
 
 import (
+	"fmt"
 	"math/rand"
 	"testing"
 )
@@ -56,14 +57,14 @@ func TestTemporalFilterDenoises(t *testing.T) {
 			}
 			frames = append(frames, mkPic(l, w, h, rng, 6))
 		}
-		out := temporalFilter(frames, 3, w, h, 1, 1, 3, 8, 5, 128)
+		out := temporalFilter(nil, frames, 3, w, h, 1, 1, 3, 8, 5, 128, 6)
 		before := mse8(frames[3].Pix8[0], truth)
 		after := mse8(out.Pix8[0], truth)
 		t.Logf("motion %d: mse %.2f -> %.2f", motion, before, after)
 		if lim := []float64{0.4, 0.7}[motion]; after > before*lim {
 			t.Errorf("motion %d: insufficient denoise %.2f -> %.2f", motion, before, after)
 		}
-		id := temporalFilter(frames, 3, w, h, 1, 1, 3, 8, 0, 128)
+		id := temporalFilter(nil, frames, 3, w, h, 1, 1, 3, 8, 0, 128, 6)
 		if mse8(id.Pix8[0], frames[3].Pix8[0]) != 0 {
 			t.Error("strength 0 must copy center")
 		}
@@ -85,7 +86,7 @@ func TestTemporalFilter16(t *testing.T) {
 		}
 		frames = append(frames, q)
 	}
-	out := temporalFilter(frames, 1, w, h, 1, 1, 3, 10, 5, 100)
+	out := temporalFilter(nil, frames, 1, w, h, 1, 1, 3, 10, 5, 100, 6)
 	if len(out.Pix16[0]) != w*h || len(out.Pix8[0]) != 0 {
 		t.Fatal("expected 16-bit output")
 	}
@@ -119,7 +120,7 @@ func TestTPLStaticBoost(t *testing.T) {
 			}
 			frames[i] = mkPic(l, w, h, rng, 2)
 		}
-		return tplAnalysis(frames, order, w, h, 8, 128)
+		return tplAnalysis(nil, frames, order, w, h, 8, 128, 6)
 	}
 	st, mo := run(false), run(true)
 	t.Logf("static %v r0 %v", st.qDelta, st.r0)
@@ -129,5 +130,52 @@ func TestTPLStaticBoost(t *testing.T) {
 	}
 	if st.qDelta[4] != 0 {
 		t.Errorf("leaf delta %d", st.qDelta[4])
+	}
+}
+
+func benchFrames(n, w, h int) []*Picture {
+	rng := rand.New(rand.NewSource(9))
+	frames := make([]*Picture, n)
+	for i := range frames {
+		frames[i] = mkPic(synthFrame(w, h, 1, 1, i), w, h, rng, 4)
+	}
+	return frames
+}
+
+var benchOrder = []tplFrame{
+	{disp: 0, layer: 0},
+	{disp: 8, refs: []int{0}, layer: 1},
+	{disp: 4, refs: []int{0, 8}, layer: 2},
+	{disp: 2, refs: []int{0, 4}, layer: 3},
+	{disp: 1, refs: []int{0, 2}, layer: 4},
+	{disp: 3, refs: []int{2, 4}, layer: 4},
+	{disp: 6, refs: []int{4, 8}, layer: 3},
+	{disp: 5, refs: []int{4, 6}, layer: 4},
+	{disp: 7, refs: []int{6, 8}, layer: 4},
+}
+
+func BenchmarkTemporalFilter(b *testing.B) {
+	for _, speed := range []int{6, 8} {
+		b.Run(fmt.Sprint("speed", speed), func(b *testing.B) { benchTF(b, speed) })
+	}
+}
+
+func BenchmarkTPL(b *testing.B) {
+	for _, speed := range []int{6, 8} {
+		b.Run(fmt.Sprint("speed", speed), func(b *testing.B) { benchTPL(b, speed) })
+	}
+}
+
+func benchTF(b *testing.B, speed int) {
+	frames := benchFrames(7, 640, 360)
+	for b.Loop() {
+		temporalFilter(nil, frames, 6, 640, 360, 1, 1, 3, 8, 5, 128, speed)
+	}
+}
+
+func benchTPL(b *testing.B, speed int) {
+	frames := benchFrames(9, 640, 360)
+	for b.Loop() {
+		tplAnalysis(nil, frames, benchOrder, 640, 360, 8, 128, speed)
 	}
 }

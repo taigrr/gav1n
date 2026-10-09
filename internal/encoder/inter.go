@@ -137,11 +137,40 @@ func (fe *frameEnc[P]) sadPadded(rp *refPic[P], x, y, w, h, dx, dy int) int64 {
 	return encdsp.SAD(s.pix[y*s.stride+x:], s.stride, pr.pix[oy*pr.stride+ox:], pr.stride, w, h)
 }
 
+const mvCostMax = 1 << 14
+
+// buildMvCosts tabulates the rate of every mv component value from the
+// current CDFs (approximation used during the search).
+func (fe *frameEnc[P]) buildMvCosts() {
+	for comp := 0; comp < 2; comp++ {
+		if len(fe.mvCost[comp]) != 2*mvCostMax+1 {
+			fe.mvCost[comp] = make([]int32, 2*mvCostMax+1)
+		}
+		t := fe.mvCost[comp]
+		for v := -mvCostMax; v <= mvCostMax; v++ {
+			if v == 0 {
+				t[mvCostMax] = 0
+				continue
+			}
+			s := fe.countSink()
+			writeMvComponent(&s, &fe.cdf, v, comp, fe.fp.highPrecMv, false, 0)
+			t[v+mvCostMax] = int32(s.cost)
+		}
+	}
+	for j := 0; j < 4; j++ {
+		fe.mvJointCost[j] = int32(symCost(fe.cdf.MvJoint[0][:], j, 4))
+	}
+}
+
 // mvRate estimates the rate of coding mv against pred (1/512 bit units).
 func (fe *frameEnc[P]) mvRate(m, pred mv) int {
-	s := fe.countSink()
-	writeMv(&s, &fe.cdf, mv{m[0] - pred[0], m[1] - pred[1]}, fe.fp.highPrecMv, false, 0)
-	return s.cost
+	d := mv{m[0] - pred[0], m[1] - pred[1]}
+	if fe.mvCost[0] == nil || d[0] <= -mvCostMax || d[0] >= mvCostMax || d[1] <= -mvCostMax || d[1] >= mvCostMax {
+		s := fe.countSink()
+		writeMv(&s, &fe.cdf, d, fe.fp.highPrecMv, false, 0)
+		return s.cost
+	}
+	return int(fe.mvJointCost[mvJoint(d)] + fe.mvCost[0][int(d[0])+mvCostMax] + fe.mvCost[1][int(d[1])+mvCostMax])
 }
 
 func mvValid(m mv) bool {

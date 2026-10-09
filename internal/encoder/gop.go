@@ -175,16 +175,18 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	for i := range q {
 		pics[i] = &q[i].pic
 	}
+	sc := newSrcCache(e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY)
+	defer sc.release()
 	if len(q) > 1 && g.prevSrc != nil && e.cfg.QIndex > 0 {
-		e.applyTPL(plan, q, pics)
+		e.applyTPL(sc, plan, q, pics)
 	}
 	if len(q) > 1 && e.tfStrength() > 0 {
 		// temporal filter of the altref source using preceding frames
 		n := len(q)
 		lo := max(0, n-1-e.tfFrames())
 		frames := pics[lo:n]
-		if f := temporalFilter(frames, len(frames)-1, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
-			e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.cfg.QIndex); f != nil {
+		if f := temporalFilter(sc, frames, len(frames)-1, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
+			e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.cfg.QIndex, e.cfg.Speed); f != nil {
 			pics[n-1] = f
 		}
 	}
@@ -231,7 +233,7 @@ func (e *Encoder) tfFrames() int {
 
 // applyTPL runs the TPL model over the GOP (index 0 = previous anchor) and
 // stores per-step q deltas.
-func (e *Encoder) applyTPL(plan []planStep, q []queuedPic, pics []*Picture) {
+func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []*Picture) {
 	if os.Getenv("GAV1N_NOTPL") != "" {
 		return
 	}
@@ -265,7 +267,7 @@ func (e *Encoder) applyTPL(plan []planStep, q []queuedPic, pics []*Picture) {
 		steps = append(steps, si)
 		coded = append(coded, d)
 	}
-	res := tplAnalysis(frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.cfg.QIndex)
+	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.cfg.QIndex, e.cfg.Speed)
 	e.tplActive = true
 	for i, si := range steps {
 		plan[si].qDelta = res.qDelta[i]

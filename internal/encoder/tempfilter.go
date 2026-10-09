@@ -2,20 +2,161 @@ package encoder
 
 import (
 	"math"
+	"sync"
 
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"github.com/taigrr/gav1n/internal/spec"
 )
 
-// srcPlane is an int32 copy of one source plane with stride == w.
-type srcPlane struct {
-	pix  []int32
-	w, h int
+// Padding (in samples) around cached source planes. It covers the largest
+// motion search reach plus a full block hanging off the right/bottom edge,
+// so inner loops can index rows directly without clamping.
+const (
+	srcPad   = 64
+	srcPadDS = 40
+)
+
+// padPlane is an edge-replicated uint16 copy of one source plane.
+type padPlane struct {
+	buf          []uint16
+	stride, w, h int
+	off          int // index of sample (0,0)
 }
 
-func (sp *srcPlane) at(x, y int) int32 {
-	x = min(max(x, 0), sp.w-1)
-	y = min(max(y, 0), sp.h-1)
-	return sp.pix[y*sp.w+x]
+// row returns the slice starting at sample (x, y); x, y may be negative
+// down to -pad.
+func (p *padPlane) row(x, y int) []uint16 {
+	return p.buf[p.off+y*p.stride+x:]
+}
+
+var u16Pool sync.Pool
+
+func getU16(n int) []uint16 {
+	if v, ok := u16Pool.Get().(*[]uint16); ok && cap(*v) >= n {
+		return (*v)[:n]
+	}
+	return make([]uint16, n)
+}
+
+func putU16(b []uint16) {
+	if b != nil {
+		u16Pool.Put(&b)
+	}
+}
+
+func newPadPlane(w, h, pad int) padPlane {
+	stride := w + 2*pad
+	return padPlane{buf: getU16(stride * (h + 2*pad)), stride: stride, w: w, h: h, off: pad*stride + pad}
+}
+
+func (p *padPlane) extend() {
+	pad := (p.stride - p.w) / 2
+	for y := 0; y < p.h; y++ {
+		r := p.buf[p.off+y*p.stride-pad : p.off+y*p.stride+p.w+pad]
+		l, rv := r[pad], r[pad+p.w-1]
+		for i := 0; i < pad; i++ {
+			r[i] = l
+			r[pad+p.w+i] = rv
+		}
+	}
+	top := p.buf[p.off-pad : p.off-pad+p.stride]
+	bot := p.buf[p.off+(p.h-1)*p.stride-pad : p.off+(p.h-1)*p.stride-pad+p.stride]
+	for i := 1; i <= pad; i++ {
+		copy(p.buf[p.off-pad-i*p.stride:], top)
+		copy(p.buf[p.off+(p.h-1+i)*p.stride-pad:], bot)
+	}
+}
+
+func loadPadPlane(pic *Picture, p, pw, ph int) padPlane {
+	pp := newPadPlane(pw, ph, srcPad)
+	st := pic.Stride[p]
+	for y := 0; y < ph; y++ {
+		dst := pp.buf[pp.off+y*pp.stride : pp.off+y*pp.stride+pw]
+		if len(pic.Pix8[p]) > 0 {
+			src := pic.Pix8[p][y*st : y*st+pw]
+			for x, v := range src {
+				dst[x] = uint16(v)
+			}
+		} else {
+			copy(dst, pic.Pix16[p][y*st:y*st+pw])
+		}
+	}
+	pp.extend()
+	return pp
+}
+
+// downsample2 halves a padded plane by 2x2 averaging.
+func downsample2(sp *padPlane) padPlane {
+	w, h := (sp.w+1)>>1, (sp.h+1)>>1
+	out := newPadPlane(w, h, srcPadDS)
+	for y := 0; y < h; y++ {
+		r0, r1 := sp.row(0, 2*y), sp.row(0, 2*y+1)
+		dst := out.buf[out.off+y*out.stride : out.off+y*out.stride+w]
+		for x := range dst {
+			s := uint32(r0[2*x]) + uint32(r0[2*x+1]) + uint32(r1[2*x]) + uint32(r1[2*x+1])
+			dst[x] = uint16((s + 2) >> 2)
+		}
+	}
+	out.extend()
+	return out
+}
+
+type padPic struct {
+	pl     [3]padPlane
+	loaded [3]bool
+	ds     padPlane
+	hasDS  bool
+}
+
+// srcCache holds padded/downsampled copies of source pictures so the
+// temporal filter and TPL can share them across a GOP. Not safe for
+// concurrent use. Call release when done.
+type srcCache struct {
+	w, h, subX, subY int
+	m                map[*Picture]*padPic
+	acc, cnt         []uint32
+}
+
+func newSrcCache(w, h, subX, subY int) *srcCache {
+	return &srcCache{w: w, h: h, subX: subX, subY: subY, m: make(map[*Picture]*padPic)}
+}
+
+func (c *srcCache) pic(p *Picture) *padPic {
+	pp := c.m[p]
+	if pp == nil {
+		pp = &padPic{}
+		c.m[p] = pp
+	}
+	return pp
+}
+
+func (c *srcCache) plane(p *Picture, pl int) *padPlane {
+	pp := c.pic(p)
+	if !pp.loaded[pl] {
+		pw, ph := planeDims(pl, c.w, c.h, c.subX, c.subY)
+		pp.pl[pl] = loadPadPlane(p, pl, pw, ph)
+		pp.loaded[pl] = true
+	}
+	return &pp.pl[pl]
+}
+
+func (c *srcCache) lumaDS(p *Picture) *padPlane {
+	pp := c.pic(p)
+	if !pp.hasDS {
+		pp.ds = downsample2(c.plane(p, 0))
+		pp.hasDS = true
+	}
+	return &pp.ds
+}
+
+func (c *srcCache) release() {
+	for _, pp := range c.m {
+		for i := range pp.pl {
+			putU16(pp.pl[i].buf)
+		}
+		putU16(pp.ds.buf)
+	}
+	c.m = make(map[*Picture]*padPic)
 }
 
 func planeDims(p, w, h, subX, subY int) (int, int) {
@@ -25,38 +166,17 @@ func planeDims(p, w, h, subX, subY int) (int, int) {
 	return (w + subX) >> subX, (h + subY) >> subY
 }
 
-func loadPlane(pic *Picture, p, pw, ph int) srcPlane {
-	sp := srcPlane{pix: make([]int32, pw*ph), w: pw, h: ph}
-	st := pic.Stride[p]
-	if len(pic.Pix8[p]) > 0 {
-		for y := 0; y < ph; y++ {
-			row := pic.Pix8[p][y*st:]
-			for x := 0; x < pw; x++ {
-				sp.pix[y*pw+x] = int32(row[x])
-			}
-		}
-	} else {
-		for y := 0; y < ph; y++ {
-			row := pic.Pix16[p][y*st:]
-			for x := 0; x < pw; x++ {
-				sp.pix[y*pw+x] = int32(row[x])
-			}
-		}
-	}
-	return sp
-}
-
 // estimateNoise follows libaom av1_estimate_noise_from_single_plane:
 // Laplacian magnitude averaged over non-edge pixels.
-func estimateNoise(sp *srcPlane, bitDepth int) float64 {
+func estimateNoise(sp *padPlane, bitDepth int) float64 {
 	edgeThr := int64(50) << (bitDepth - 8)
 	var sum, cnt int64
 	for y := 1; y < sp.h-1; y++ {
+		ra, rb, rc := sp.row(0, y-1), sp.row(0, y), sp.row(0, y+1)
 		for x := 1; x < sp.w-1; x++ {
-			i := y*sp.w + x
-			a, b, c := int64(sp.pix[i-sp.w-1]), int64(sp.pix[i-sp.w]), int64(sp.pix[i-sp.w+1])
-			d, e, f := int64(sp.pix[i-1]), int64(sp.pix[i]), int64(sp.pix[i+1])
-			g, hh, k := int64(sp.pix[i+sp.w-1]), int64(sp.pix[i+sp.w]), int64(sp.pix[i+sp.w+1])
+			a, b, c := int64(ra[x-1]), int64(ra[x]), int64(ra[x+1])
+			d, e, f := int64(rb[x-1]), int64(rb[x]), int64(rb[x+1])
+			g, hh, k := int64(rc[x-1]), int64(rc[x]), int64(rc[x+1])
 			gx := (a - c) + 2*(d-f) + (g - k)
 			gy := (a - g) + 2*(b-hh) + (c - k)
 			if abs64(gx)+abs64(gy) >= edgeThr {
@@ -80,111 +200,95 @@ func abs64(v int64) int64 {
 	return v
 }
 
-// sample8 returns the bilinear sample at 1/8-pel position (x8, y8).
-func (sp *srcPlane) sample8(x8, y8 int) int32 {
+// predBilinear writes the bw x bh block of ref at 1/8-pel position
+// (x8, y8) into dst (stride bw).
+func predBilinear(dst []uint16, ref *padPlane, x8, y8, bw, bh int) {
 	ix, iy := x8>>3, y8>>3
-	fx, fy := int32(x8&7), int32(y8&7)
-	if fx == 0 && fy == 0 {
-		return sp.at(ix, iy)
-	}
-	a, b := sp.at(ix, iy), sp.at(ix+1, iy)
-	c, d := sp.at(ix, iy+1), sp.at(ix+1, iy+1)
-	top := a*(8-fx) + b*fx
-	bot := c*(8-fx) + d*fx
-	return (top*(8-fy) + bot*fy + 32) >> 6
-}
-
-func blockSAD(cur, ref *srcPlane, bx, by, bw, bh, mx, my int) int64 {
-	var s int64
+	fx, fy := uint32(x8&7), uint32(y8&7)
 	for y := 0; y < bh; y++ {
-		cy := by + y
-		if cy >= cur.h {
-			break
-		}
-		for x := 0; x < bw; x++ {
-			cx := bx + x
-			if cx >= cur.w {
-				break
+		r0 := ref.row(ix, iy+y)[:bw+1]
+		d := dst[y*bw : y*bw+bw]
+		switch {
+		case fx == 0 && fy == 0:
+			copy(d, r0)
+		case fy == 0:
+			for x := range d {
+				d[x] = uint16(((uint32(r0[x])*(8-fx)+uint32(r0[x+1])*fx)*8 + 32) >> 6)
 			}
-			d := cur.pix[cy*cur.w+cx] - ref.at(cx+mx, cy+my)
-			if d < 0 {
-				d = -d
+		default:
+			r1 := ref.row(ix, iy+y+1)[:bw+1]
+			for x := range d {
+				top := uint32(r0[x])*(8-fx) + uint32(r0[x+1])*fx
+				bot := uint32(r1[x])*(8-fx) + uint32(r1[x+1])*fx
+				d[x] = uint16((top*(8-fy) + bot*fy + 32) >> 6)
 			}
-			s += int64(d)
 		}
 	}
-	return s
 }
 
-func blockSSE8(cur, ref *srcPlane, bx, by, bw, bh, mx8, my8 int) int64 {
-	var s int64
-	for y := 0; y < bh; y++ {
-		cy := by + y
-		if cy >= cur.h {
-			break
-		}
-		for x := 0; x < bw; x++ {
-			cx := bx + x
-			if cx >= cur.w {
-				break
+func sadAt(cur, ref *padPlane, bx, by, bw, bh, mx, my int) int64 {
+	return encdsp.SAD(cur.row(bx, by), cur.stride, ref.row(bx+mx, by+my), ref.stride, bw, bh)
+}
+
+// fullSearch does an exhaustive +-rng full-pel search around (cx, cy),
+// preferring smaller |mv| on ties (row-major scan order).
+func fullSearch(cur, ref *padPlane, bx, by, bw, bh, cx, cy, rng int) (int, int, int64) {
+	src := cur.row(bx, by)
+	bmx, bmy := cx, cy
+	best := int64(math.MaxInt64)
+	for my := cy - rng; my <= cy+rng; my++ {
+		for mx := cx - rng; mx <= cx+rng; mx += 4 {
+			var refs [4][]uint16
+			n := min(4, cx+rng-mx+1)
+			for k := 0; k < 4; k++ {
+				refs[k] = ref.row(bx+mx+min(k, n-1), by+my)
 			}
-			d := int64(cur.pix[cy*cur.w+cx] - ref.sample8(cx*8+mx8, cy*8+my8))
-			s += d * d
-		}
-	}
-	return s
-}
-
-// downsample2 halves a plane by 2x2 averaging.
-func downsample2(sp *srcPlane) srcPlane {
-	w, h := (sp.w+1)>>1, (sp.h+1)>>1
-	out := srcPlane{pix: make([]int32, w*h), w: w, h: h}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			s := sp.at(2*x, 2*y) + sp.at(2*x+1, 2*y) + sp.at(2*x, 2*y+1) + sp.at(2*x+1, 2*y+1)
-			out.pix[y*w+x] = (s + 2) >> 2
-		}
-	}
-	return out
-}
-
-// motionSearch finds a 1/8-pel MV (in luma units) for block (bx,by,bs) of
-// cur in ref. curDS/refDS are 2x-downsampled versions for a coarse pass.
-func motionSearch(cur, ref, curDS, refDS *srcPlane, bx, by, bw, bh, rng int) (int, int, int64) {
-	bmx, bmy := 0, 0
-	best := blockSAD(curDS, refDS, bx/2, by/2, bw/2, bh/2, 0, 0)
-	for my := -rng; my <= rng; my++ {
-		for mx := -rng; mx <= rng; mx++ {
-			s := blockSAD(curDS, refDS, bx/2, by/2, bw/2, bh/2, mx, my)
-			if s < best || (s == best && abs(mx)+abs(my) < abs(bmx)+abs(bmy)) {
-				best, bmx, bmy = s, mx, my
+			s := encdsp.SADx4(src, cur.stride, refs, ref.stride, bw, bh)
+			for k := 0; k < n; k++ {
+				m := mx + k
+				if s[k] < best || (s[k] == best && abs(m)+abs(my) < abs(bmx)+abs(bmy)) {
+					best, bmx, bmy = s[k], m, my
+				}
 			}
 		}
 	}
+	return bmx, bmy, best
+}
+
+// motionSearch finds a 1/8-pel MV (luma units) for block (bx,by,bw,bh):
+// coarse +-rng on the 2x-downsampled planes, +-2 full-pel refine, then
+// subpel refinement with the given step sizes (in 1/8 pel). Returns the
+// SSE at the chosen MV.
+func motionSearch(cur, ref, curDS, refDS *padPlane, bx, by, bw, bh, rng int, steps []int, scratch []uint16) (int, int, int64) {
+	dbw, dbh := max(bw/2, 1), max(bh/2, 1)
+	bmx, bmy, _ := fullSearch(curDS, refDS, bx/2, by/2, dbw, dbh, 0, 0, rng)
 	cx, cy := bmx*2, bmy*2
-	best = blockSAD(cur, ref, bx, by, bw, bh, cx, cy)
-	if z := blockSAD(cur, ref, bx, by, bw, bh, 0, 0); z <= best {
+	best := sadAt(cur, ref, bx, by, bw, bh, cx, cy)
+	if z := sadAt(cur, ref, bx, by, bw, bh, 0, 0); z <= best {
 		best, cx, cy = z, 0, 0
 	}
 	fx, fy := cx, cy
 	for dy := -2; dy <= 2; dy++ {
 		for dx := -2; dx <= 2; dx++ {
-			s := blockSAD(cur, ref, bx, by, bw, bh, cx+dx, cy+dy)
+			s := sadAt(cur, ref, bx, by, bw, bh, cx+dx, cy+dy)
 			if s < best {
 				best, fx, fy = s, cx+dx, cy+dy
 			}
 		}
 	}
+	src := cur.row(bx, by)
 	mx8, my8 := fx*8, fy*8
-	bestSSE := blockSSE8(cur, ref, bx, by, bw, bh, mx8, my8)
-	for _, step := range []int{4, 2, 1} {
+	bestSSE := encdsp.SSE(src, cur.stride, ref.row(bx+fx, by+fy), ref.stride, bw, bh)
+	for _, step := range steps {
 		cmx, cmy := mx8, my8
 		for dy := -1; dy <= 1; dy++ {
 			for dx := -1; dx <= 1; dx++ {
 				if dx == 0 && dy == 0 {
 					continue
 				}
-				s := blockSSE8(cur, ref, bx, by, bw, bh, cmx+dx*step, cmy+dy*step)
+				x8, y8 := bx*8+cmx+dx*step, by*8+cmy+dy*step
+				predBilinear(scratch, ref, x8, y8, bw, bh)
+				s := encdsp.SSE(src, cur.stride, scratch, bw, bw, bh)
 				if s < bestSSE {
 					bestSSE, mx8, my8 = s, cmx+dx*step, cmy+dy*step
 				}
@@ -205,21 +309,34 @@ const (
 	tfQIndexCutoff = 128
 )
 
+const tfExpRes = 256
+
+// tfExpLUT[i] = floor(exp(-i/tfExpRes) * tfWeightScale), the fast-speed
+// weight approximation (cf. libaom approx_exp).
+var tfExpLUT = func() (t [int(tfMaxDiff*tfExpRes) + 1]uint32) {
+	for i := range t {
+		t[i] = uint32(math.Exp(-float64(i)/tfExpRes) * tfWeightScale)
+	}
+	return
+}()
+
+var (
+	tfStepsFull = []int{4, 2, 1}
+	tfStepsFast = []int{4, 2}
+)
+
 // temporalFilter is a libaom-style ARNR filter: each neighbour frame is
 // motion compensated onto frames[center] per 32x32 block, then averaged
 // per pixel with weights exp(-err/decay) derived from 5x5 window error,
 // block error, MV length, estimated noise, qindex and strength.
-func temporalFilter(frames []*Picture, center int, w, h, subX, subY, numPlanes, bitDepth int, strength int, qIndex int) *Picture {
-	planes := make([][]srcPlane, len(frames))
-	for i, f := range frames {
-		planes[i] = make([]srcPlane, numPlanes)
-		for p := 0; p < numPlanes; p++ {
-			pw, ph := planeDims(p, w, h, subX, subY)
-			planes[i][p] = loadPlane(f, p, pw, ph)
-		}
+// sc may be nil. speed >= 8 uses a smaller search range and 1/4-pel MVs.
+func temporalFilter(sc *srcCache, frames []*Picture, center, w, h, subX, subY, numPlanes, bitDepth, strength, qIndex, speed int) *Picture {
+	if sc == nil {
+		sc = newSrcCache(w, h, subX, subY)
+		defer sc.release()
 	}
-	out := &Picture{}
 	high := len(frames[center].Pix8[0]) == 0
+	out := &Picture{}
 	for p := 0; p < numPlanes; p++ {
 		pw, ph := planeDims(p, w, h, subX, subY)
 		out.Stride[p] = pw
@@ -229,36 +346,52 @@ func temporalFilter(frames []*Picture, center int, w, h, subX, subY, numPlanes, 
 			out.Pix8[p] = make([]uint8, pw*ph)
 		}
 	}
-	store := func(p int, accum []float64, cnt []float64) {
-		maxV := float64(int(1)<<bitDepth - 1)
-		for i := range accum {
-			v := math.Floor(accum[i]/cnt[i] + 0.5)
-			v = min(max(v, 0), maxV)
-			if high {
-				out.Pix16[p][i] = uint16(v)
-			} else {
-				out.Pix8[p][i] = uint8(v)
-			}
-		}
-	}
 	if strength <= 0 || len(frames) < 2 {
 		for p := 0; p < numPlanes; p++ {
-			sp := planes[center][p]
-			acc := make([]float64, len(sp.pix))
-			cnt := make([]float64, len(sp.pix))
-			for i, v := range sp.pix {
-				acc[i], cnt[i] = float64(v), 1
+			pw, ph := planeDims(p, w, h, subX, subY)
+			st := frames[center].Stride[p]
+			for y := 0; y < ph; y++ {
+				if high {
+					copy(out.Pix16[p][y*pw:(y+1)*pw], frames[center].Pix16[p][y*st:])
+				} else {
+					copy(out.Pix8[p][y*pw:(y+1)*pw], frames[center].Pix8[p][y*st:])
+				}
 			}
-			store(p, acc, cnt)
 		}
 		return out
 	}
-
-	bdScale := float64(int64(1) << (2 * (bitDepth - 8)))
-	noise := estimateNoise(&planes[center][0], bitDepth)
-	if noise < 0 {
-		noise = 0
+	rng, steps, approx := 8, tfStepsFull, false
+	if speed >= 8 {
+		rng, steps, approx = 4, tfStepsFast, true
 	}
+
+	cur := make([]*padPlane, numPlanes)
+	var offs [4]int
+	for p := 0; p < numPlanes; p++ {
+		cur[p] = sc.plane(frames[center], p)
+		offs[p+1] = offs[p] + cur[p].w*cur[p].h
+	}
+	total := offs[numPlanes]
+	if cap(sc.acc) < total {
+		sc.acc, sc.cnt = make([]uint32, total), make([]uint32, total)
+	}
+	accAll, cntAll := sc.acc[:total], sc.cnt[:total]
+	for p := 0; p < numPlanes; p++ {
+		pw := cur[p].w
+		for y := 0; y < cur[p].h; y++ {
+			r := cur[p].row(0, y)[:pw]
+			a := accAll[offs[p]+y*pw : offs[p]+(y+1)*pw]
+			c := cntAll[offs[p]+y*pw : offs[p]+(y+1)*pw]
+			for x, v := range r {
+				a[x] = tfWeightScale * uint32(v)
+				c[x] = tfWeightScale
+			}
+		}
+	}
+
+	bdShift := uint(2 * (bitDepth - 8))
+	bdScale := float64(int64(1) << bdShift)
+	noise := max(estimateNoise(cur[0], bitDepth), 0)
 	nDecay := 0.5 + math.Log(2*noise+5.0)
 	q := float64(int(spec.Ac_Qlookup[0][min(max(qIndex, 0), 255)]) / 4)
 	qDecay := min(max(math.Pow(q/tfQDecayThr, 2), 1e-5), 1)
@@ -266,48 +399,35 @@ func temporalFilter(frames []*Picture, center int, w, h, subX, subY, numPlanes, 
 		qDecay = 0.5 * math.Pow(q/64, 2)
 	}
 	sDecay := min(max(math.Pow(float64(strength)/tfStrengthThr, 2), 1e-5), 1)
-	decay := nDecay * qDecay * sDecay
-	minDim := float64(min(w, h))
-	distThr := max(minDim*0.1, 1)
+	invDecay := 1 / (nDecay * qDecay * sDecay)
+	distThr := max(float64(min(w, h))*0.1, 1)
+	invNorm := 1 / ((tfWindowWeight + 1) * tfErrNorm)
 
-	cur := &planes[center][0]
-	curDS := downsample2(cur)
-	refDS := make([]srcPlane, len(frames))
-	for i := range frames {
-		if i != center {
-			refDS[i] = downsample2(&planes[i][0])
+	curDS := sc.lumaDS(frames[center])
+
+	const bsz = tfBlock
+	const wb = bsz + 4
+	var scratch [bsz * bsz]uint16
+	var pred [3][bsz * bsz]uint16
+	var diff2 [3][wb * wb]uint32
+	var hsum [wb * bsz]uint32
+
+	for fi := range frames {
+		if fi == center {
+			continue
 		}
-	}
-
-	accum := make([][]float64, numPlanes)
-	count := make([][]float64, numPlanes)
-	for p := 0; p < numPlanes; p++ {
-		n := len(planes[center][p].pix)
-		accum[p] = make([]float64, n)
-		count[p] = make([]float64, n)
-	}
-
-	maxBw := tfBlock
-	var pred [3][]int32
-	var diff2 [3][]int64
-	for p := 0; p < 3; p++ {
-		pred[p] = make([]int32, maxBw*maxBw)
-		diff2[p] = make([]int64, maxBw*maxBw)
-	}
-
-	for by := 0; by < h; by += tfBlock {
-		for bx := 0; bx < w; bx += tfBlock {
-			bw, bh := min(tfBlock, w-bx), min(tfBlock, h-by)
-			for fi := range frames {
-				var mx8, my8 int
-				var sse int64
-				if fi != center {
-					mx8, my8, sse = motionSearch(cur, &planes[fi][0], &curDS, &refDS[fi], bx, by, bw, bh, 8)
-				}
+		var ref [3]*padPlane
+		for p := 0; p < numPlanes; p++ {
+			ref[p] = sc.plane(frames[fi], p)
+		}
+		refDS := sc.lumaDS(frames[fi])
+		for by := 0; by < h; by += bsz {
+			for bx := 0; bx < w; bx += bsz {
+				bw, bh := min(bsz, w-bx), min(bsz, h-by)
+				mx8, my8, sse := motionSearch(cur[0], ref[0], curDS, refDS, bx, by, bw, bh, rng, steps, scratch[:])
 				blockErr := float64(sse) / float64(bw*bh) / bdScale
-				mvLen := math.Hypot(float64(mx8), float64(my8))
-				dFactor := max(mvLen/distThr, 1)
-				// Build prediction and squared diffs for each plane.
+				dFactor := max(math.Hypot(float64(mx8), float64(my8))/distThr, 1)
+				scale := dFactor * invDecay
 				var pbx, pby, pbw, pbh [3]int
 				for p := 0; p < numPlanes; p++ {
 					sx, sy := 0, 0
@@ -315,81 +435,114 @@ func temporalFilter(frames []*Picture, center int, w, h, subX, subY, numPlanes, 
 						sx, sy = subX, subY
 					}
 					pbx[p], pby[p] = bx>>sx, by>>sy
-					pw, ph := planes[center][p].w, planes[center][p].h
-					pbw[p] = min((bw+sx)>>sx, pw-pbx[p])
-					pbh[p] = min((bh+sy)>>sy, ph-pby[p])
-					src := &planes[center][p]
-					ref := &planes[fi][p]
-					// chroma mv in 1/8 of chroma pel: luma 1/8 >> sub, keep 1/8 precision
-					cmx, cmy := mx8>>sx, my8>>sy
-					for y := 0; y < pbh[p]; y++ {
-						for x := 0; x < pbw[p]; x++ {
-							X, Y := pbx[p]+x, pby[p]+y
-							var v int32
-							if fi == center {
-								v = src.pix[Y*src.w+X]
-							} else {
-								v = ref.sample8(X*8+cmx, Y*8+cmy)
-							}
-							pred[p][y*maxBw+x] = v
-							d := int64(src.pix[Y*src.w+X] - v)
-							diff2[p][y*maxBw+x] = d * d
+					pbw[p] = min((bw+sx)>>sx, cur[p].w-pbx[p])
+					pbh[p] = min((bh+sy)>>sy, cur[p].h-pby[p])
+					bw2, bh2 := pbw[p], pbh[p]
+					predBilinear(pred[p][:], ref[p], pbx[p]*8+(mx8>>sx), pby[p]*8+(my8>>sy), bw2, bh2)
+					// squared diffs with a 2-sample replicated border
+					d2 := &diff2[p]
+					for y := 0; y < bh2; y++ {
+						s := cur[p].row(pbx[p], pby[p]+y)[:bw2]
+						pr := pred[p][y*bw2 : y*bw2+bw2]
+						dr := d2[(y+2)*wb+2 : (y+2)*wb+2+bw2]
+						for x := range dr {
+							d := int32(s[x]) - int32(pr[x])
+							dr[x] = uint32(d * d)
 						}
+						dr = d2[(y+2)*wb : (y+2)*wb+bw2+4]
+						dr[0], dr[1] = dr[2], dr[2]
+						dr[bw2+2], dr[bw2+3] = dr[bw2+1], dr[bw2+1]
 					}
+					first := 2 * wb
+					copy(d2[0:bw2+4], d2[first:first+bw2+4])
+					copy(d2[wb:wb+bw2+4], d2[first:first+bw2+4])
+					last := (bh2 + 1) * wb
+					copy(d2[(bh2+2)*wb:(bh2+2)*wb+bw2+4], d2[last:last+bw2+4])
+					copy(d2[(bh2+3)*wb:(bh2+3)*wb+bw2+4], d2[last:last+bw2+4])
 				}
 				for p := 0; p < numPlanes; p++ {
 					sx, sy := 0, 0
 					if p > 0 {
 						sx, sy = subX, subY
 					}
-					pw := planes[center][p].w
-					for y := 0; y < pbh[p]; y++ {
-						for x := 0; x < pbw[p]; x++ {
-							var sum int64
-							n := 0
-							for dy := -2; dy <= 2; dy++ {
-								yy := min(max(y+dy, 0), pbh[p]-1)
-								for dx := -2; dx <= 2; dx++ {
-									xx := min(max(x+dx, 0), pbw[p]-1)
-									sum += diff2[p][yy*maxBw+xx]
-									n++
-								}
-							}
-							// cross-plane: luma adds co-located chroma, chroma adds luma.
+					bw2, bh2 := pbw[p], pbh[p]
+					d2 := &diff2[p]
+					for y := 0; y < bh2+4; y++ {
+						r := d2[y*wb : y*wb+bw2+4]
+						hr := hsum[y*bsz : y*bsz+bw2]
+						s := r[0] + r[1] + r[2] + r[3]
+						for x := range hr {
+							s += r[x+4]
+							hr[x] = s
+							s -= r[x]
+						}
+					}
+					nref := 25
+					if p == 0 {
+						nref += numPlanes - 1
+					} else {
+						nref += (1 + subX) * (1 + subY)
+					}
+					invN := 1 / float64(nref)
+					pw := cur[p].w
+					base := offs[p] + pby[p]*pw + pbx[p]
+					for y := 0; y < bh2; y++ {
+						a := accAll[base+y*pw : base+y*pw+bw2]
+						c := cntAll[base+y*pw : base+y*pw+bw2]
+						pr := pred[p][y*bw2 : y*bw2+bw2]
+						h0 := hsum[y*bsz : y*bsz+bw2]
+						h1 := hsum[(y+1)*bsz : (y+1)*bsz+bw2]
+						h2 := hsum[(y+2)*bsz : (y+2)*bsz+bw2]
+						h3 := hsum[(y+3)*bsz : (y+3)*bsz+bw2]
+						h4 := hsum[(y+4)*bsz : (y+4)*bsz+bw2]
+						for x := range a {
+							sum := h0[x] + h1[x] + h2[x] + h3[x] + h4[x]
 							if p == 0 {
 								for q := 1; q < numPlanes; q++ {
 									cy, cx := min(y>>subY, pbh[q]-1), min(x>>subX, pbw[q]-1)
-									sum += diff2[q][cy*maxBw+cx]
-									n++
+									sum += diff2[q][(cy+2)*wb+cx+2]
 								}
 							} else {
 								for yy := 0; yy <= subY; yy++ {
+									ly := min((y<<sy)+yy, pbh[0]-1)
 									for xx := 0; xx <= subX; xx++ {
-										ly := min((y<<sy)+yy, pbh[0]-1)
 										lx := min((x<<sx)+xx, pbw[0]-1)
-										sum += diff2[0][ly*maxBw+lx]
-										n++
+										sum += diff2[0][(ly+2)*wb+lx+2]
 									}
 								}
 							}
-							winErr := float64(sum) / float64(n) / bdScale
-							comb := (tfWindowWeight*winErr + blockErr) / ((tfWindowWeight + 1) * tfErrNorm)
-							scaled := min(comb*dFactor/decay, tfMaxDiff)
-							wgt := math.Floor(math.Exp(-scaled) * tfWeightScale)
-							if fi == center {
-								wgt = tfWeightScale
+							winErr := float64(sum) * invN / bdScale
+							comb := (tfWindowWeight*winErr + blockErr) * invNorm
+							scaled := min(comb*scale, tfMaxDiff)
+							var wgt uint32
+							if approx {
+								wgt = tfExpLUT[int(scaled*tfExpRes+0.5)]
+							} else {
+								wgt = uint32(math.Exp(-scaled) * tfWeightScale)
 							}
-							i := (pby[p]+y)*pw + pbx[p] + x
-							accum[p][i] += wgt * float64(pred[p][y*maxBw+x])
-							count[p][i] += wgt
+							a[x] += wgt * uint32(pr[x])
+							c[x] += wgt
 						}
 					}
 				}
 			}
 		}
 	}
+	maxV := uint32(1)<<bitDepth - 1
 	for p := 0; p < numPlanes; p++ {
-		store(p, accum[p], count[p])
+		a := accAll[offs[p]:offs[p+1]]
+		c := cntAll[offs[p]:offs[p+1]]
+		if high {
+			o := out.Pix16[p]
+			for i := range o {
+				o[i] = uint16(min((a[i]+c[i]/2)/c[i], maxV))
+			}
+		} else {
+			o := out.Pix8[p]
+			for i := range o {
+				o[i] = uint8(min((a[i]+c[i]/2)/c[i], maxV))
+			}
+		}
 	}
 	return out
 }

@@ -34,6 +34,9 @@ type speedCfg struct {
 	skipIntraIfSkip bool
 	skipDupNew      bool
 	compound        bool
+	pruneTxZero     bool
+	interFullRD     int
+	intraPrune      bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -91,6 +94,7 @@ func speedPreset(speed int) *speedCfg {
 		s.uvModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.UV_CFL_PRED}
 	}
 	if speed >= 6 {
+		s.interFullRD = 4
 		s.meRange = 8
 		s.interTxSplit = 0
 		s.skipIntraIfSkip = true
@@ -98,6 +102,9 @@ func speedPreset(speed int) *speedCfg {
 	}
 	if speed >= 8 {
 		s.subpelSteps = 2
+		s.pruneTxZero = speed >= 9
+		s.interFullRD = []int{3, 2, 1}[min(speed-8, 2)]
+		s.intraPrune = true
 	}
 	if speed >= 9 {
 		s.meRange = 4
@@ -127,6 +134,12 @@ func speedPreset(speed int) *speedCfg {
 				s.meRange = n
 			case "intertx":
 				s.interTxSplit = n
+			case "intraprune":
+				s.intraPrune = n != 0
+			case "fullrd":
+				s.interFullRD = n
+			case "prunetx":
+				s.pruneTxZero = n != 0
 			case "angles":
 				s.angles = n != 0
 			}
@@ -256,7 +269,10 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		nt = 1
 	}
 	dcQ, acQ := fe.dcQ[plane], fe.acQ[plane]
-	for _, txType := range types[:nt] {
+	for ti, txType := range types[:nt] {
+		if ti > 0 && fe.sp.pruneTxZero && bestEob == 0 {
+			break
+		}
 		coefs := fe.coefBuf[:n]
 		if fe.lossless {
 			fdct.ForwardWHT(coefs, resid, w)

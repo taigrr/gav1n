@@ -2,6 +2,7 @@ package encoder
 
 import (
 	"math"
+	"sort"
 
 	"github.com/taigrr/gav1n/internal/spec"
 )
@@ -15,8 +16,12 @@ func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
 	sA := &fe.snaps[depth][4]
 	sB := &fe.snaps[depth][5]
 	sA.save(fe, r, c, bsize, 7, false, nil)
+	fe.interPredSSE = math.MaxInt64
 	jInter := fe.searchInterBlock(r, c, bsize, depth)
 	if fe.sp.skipIntraIfSkip && len(fe.blocks) > 0 && fe.blocks[len(fe.blocks)-1].skip {
+		return jInter
+	}
+	if fe.sp.intraPrune && fe.intraPredSSE(r, c, bsize) > fe.interPredSSE {
 		return jInter
 	}
 	sB.save(fe, r, c, bsize, 7, true, sA)
@@ -286,6 +291,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		}
 		return false
 	}
+	if k := fe.sp.interFullRD; k > 0 && len(cands) > k {
+		cands = fe.pruneInterCands(&g, r, c, bsize, cands, s0, &n, k)
+	}
 	{
 		for _, cd := range cands {
 			newMode := cd.mode == spec.NEWMV || cd.mode == spec.NEW_NEWMV
@@ -314,6 +322,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 			modeRate := fe.interModeRate(&blk, &st, &n) + fe.skipModeRate(r, c, bsize, false)
 			predDist := fe.blockSSE(&g, planes)
+			if l := fe.blockSSE(&g, 1); l < fe.interPredSSE {
+				fe.interPredSSE = l
+			}
 			// skip candidate: prediction only
 			cnt := fe.countSink()
 			cnt.symbol(1, fe.cdf.Skip[skCtx][:])
@@ -491,4 +502,96 @@ func (fe *frameEnc[P]) newStack() *mvStack {
 	st := &fe.stackArena[fe.stackUsed/stackChunk][fe.stackUsed%stackChunk]
 	fe.stackUsed++
 	return st
+}
+
+// modelRD estimates the RD cost of coding a residual with the given SSE
+// over npix pixels at quantizer step acQ (Laplacian-ish model).
+func (fe *frameEnc[P]) modelRD(sse int64, npix int, acQ int) int64 {
+	if npix == 0 {
+		return 0
+	}
+	step := float64(acQ) / 8
+	if fe.bitDepth > 8 {
+		step /= float64(int(1) << uint(fe.bitDepth-8))
+		sse >>= uint(2 * (fe.bitDepth - 8))
+	}
+	v := float64(sse) / float64(npix)
+	q2 := step * step
+	if v < q2/16 {
+		return fe.rd(0, int64(v*float64(npix))<<uint(2*(fe.bitDepth-8)))
+	}
+	bits := 0.5 * math.Log2(12*v/q2+1) * float64(npix) * 0.6
+	dist := math.Min(v, q2/12) * float64(npix)
+	return fe.rd(int(bits*costOne), int64(dist)<<uint(2*(fe.bitDepth-8)))
+}
+
+// pruneInterCands ranks inter candidates by a model RD on the luma
+// prediction and keeps the best k.
+func (fe *frameEnc[P]) pruneInterCands(g *blockGeom, r, c, bsize int, cands []interCand, s0 *snapshot[P], n *interNbr, k int) []interCand {
+	type scored struct {
+		cd interCand
+		j  int64
+	}
+	var tmp [24]scored
+	sc := tmp[:0]
+	x, y, w, h := fe.planeRegion(0, r, c, bsize)
+	npix := min(w, fe.visW[0]-x) * min(h, fe.visH[0]-y)
+	for _, cd := range cands {
+		if !mvValid(cd.m[0]) || !mvValid(cd.m[1]) {
+			continue
+		}
+		dup := false
+		for _, o := range sc {
+			if o.cd.refs == cd.refs && o.cd.m == cd.m {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		s0.restore(fe)
+		blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true,
+			refFrame: cd.refs, yMode: cd.mode, refMvIdx: cd.refMvIdx, mv: cd.m,
+			interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}}
+		blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
+		fe.storeInterMI(&blk, blk.txSize)
+		fe.interPredictPlane(g, 0)
+		rp := &fe.rec[0]
+		sse := fe.sseClip(0, x, y, w, h, rp.pix[y*rp.stride+x:], rp.stride)
+		j := fe.modelRD(sse, npix, fe.acQ[0]) + fe.lambda*int64(fe.interModeRate(&blk, cd.st, n))
+		if len(sc) < cap(sc) {
+			sc = append(sc, scored{cd, j})
+		}
+	}
+	s0.restore(fe)
+	sort.Slice(sc, func(a, b int) bool { return sc[a].j < sc[b].j })
+	out := cands[:0]
+	for i := 0; i < len(sc) && i < k; i++ {
+		out = append(out, sc[i].cd)
+	}
+	return out
+}
+
+// intraPredSSE returns the smallest luma SSE of a few block-level intra
+// predictions (used to skip the intra search in inter frames).
+func (fe *frameEnc[P]) intraPredSSE(r, c, bsize int) int64 {
+	var g blockGeom
+	fe.setupGeom(&g, r, c, bsize)
+	bw, bh := blockWidth(bsize), blockHeight(bsize)
+	x, y := c*4, r*4
+	sbr, sbc := r&fe.sbMask, c&fe.sbMask
+	haveAR := *fe.bd(0, sbr-1, sbc+g.bw4)
+	haveBL := *fe.bd(0, sbr+g.bh4, sbc-1)
+	pred := fe.predBuf[:bw*bh]
+	best := int64(math.MaxInt64)
+	for _, mode := range []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED} {
+		m := intraMode{mode: mode}
+		fe.predictIntra(&g, 0, x, y, g.availL, g.availU, haveAR, haveBL, &m,
+			int(spec.Mi_Width_Log2[bsize])+2, int(spec.Mi_Height_Log2[bsize])+2, pred, bw)
+		if d := fe.sseClip(0, x, y, bw, bh, pred, bw); d < best {
+			best = d
+		}
+	}
+	return best
 }

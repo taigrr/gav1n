@@ -3,6 +3,7 @@ package encoder
 import (
 	"math"
 
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"github.com/taigrr/gav1n/internal/spec"
 )
 
@@ -29,26 +30,33 @@ type tplStats struct {
 // tplAnalysis is a source-based TPL model (libaom tpl_model.c): per 16x16
 // block intra/inter SATD, backward propagation of dependency cost, then
 // per-frame q from qstep_ratio = sqrt(r0), r0 = intra / (intra + dep).
-func tplAnalysis(frames []*Picture, order []tplFrame, w, h, bitDepth int, baseQ int) tplResult {
+// sc may be nil. speed >= 8 runs on 2x-downsampled luma (8x8 blocks).
+func tplAnalysis(sc *srcCache, frames []*Picture, order []tplFrame, w, h, bitDepth, baseQ, speed int) tplResult {
 	res := tplResult{qDelta: make([]int, len(order)), r0: make([]float64, len(order))}
 	if baseQ <= 0 || len(order) == 0 {
 		return res
 	}
-	luma := make(map[int]*srcPlane)
-	lumaDS := make(map[int]*srcPlane)
-	get := func(d int) (*srcPlane, *srcPlane) {
-		if sp, ok := luma[d]; ok {
-			return sp, lumaDS[d]
-		}
-		sp := loadPlane(frames[d], 0, w, h)
-		ds := downsample2(&sp)
-		luma[d], lumaDS[d] = &sp, &ds
-		return &sp, &ds
+	if sc == nil {
+		sc = newSrcCache(w, h, 1, 1)
+		defer sc.release()
 	}
-	cols, rows := (w+tplBlock-1)/tplBlock, (h+tplBlock-1)/tplBlock
+	fast := speed >= 8
+	bs, pw, ph := tplBlock, w, h
+	if fast {
+		bs, pw, ph = tplBlock/2, (w+1)>>1, (h+1)>>1
+	}
+	get := func(d int) (*padPlane, *padPlane) {
+		if fast {
+			return sc.lumaDS(frames[d]), nil
+		}
+		return sc.plane(frames[d], 0), sc.lumaDS(frames[d])
+	}
+	cols, rows := (pw+bs-1)/bs, (ph+bs-1)/bs
 	nb := cols * rows
 	pos := make(map[int]int, len(order))
 	stats := make([]tplStats, len(order))
+	mid := uint16(1) << (bitDepth - 1)
+	var pred [tplBlock * tplBlock]uint16
 	for i, f := range order {
 		pos[f.disp] = i
 		cur, curDS := get(f.disp)
@@ -59,14 +67,19 @@ func tplAnalysis(frames []*Picture, order []tplFrame, w, h, bitDepth int, baseQ 
 		for r := 0; r < rows; r++ {
 			for c := 0; c < cols; c++ {
 				b := r*cols + c
-				bx, by := c*tplBlock, r*tplBlock
-				ic := float64(tplIntraCost(cur, bx, by, int32(1)<<(bitDepth-1)))
+				bx, by := c*bs, r*bs
+				ic := float64(tplIntraCost(cur, bx, by, bs, mid, pred[:]))
 				st.intra[b], st.inter[b], st.ref[b] = ic, ic, -1
+				src := cur.row(bx, by)
 				for _, rd := range f.refs {
 					ref, refDS := get(rd)
-					mx8, my8, _ := motionSearch(cur, ref, curDS, refDS, bx, by, tplBlock, tplBlock, 6)
-					mx, my := (mx8+4)>>3, (my8+4)>>3
-					cost := float64(tplSATD(cur, ref, bx, by, mx, my))
+					var mx, my int
+					if fast {
+						mx, my, _ = fullSearch(cur, ref, bx, by, bs, bs, 0, 0, 4)
+					} else {
+						mx, my = tplFullPel(cur, ref, curDS, refDS, bx, by, bs)
+					}
+					cost := float64(encdsp.SATD(src, cur.stride, ref.row(bx+mx, by+my), ref.stride, bs, bs))
 					if cost < st.inter[b] {
 						st.inter[b], st.ref[b], st.mvx[b], st.mvy[b] = cost, rd, mx, my
 					}
@@ -76,6 +89,7 @@ func tplAnalysis(frames []*Picture, order []tplFrame, w, h, bitDepth int, baseQ 
 		stats[i] = st
 	}
 	// Backward propagation in reverse coding order.
+	area := float64(bs * bs)
 	for i := len(order) - 1; i >= 0; i-- {
 		st := &stats[i]
 		for b := 0; b < nb; b++ {
@@ -93,21 +107,21 @@ func tplAnalysis(frames []*Picture, order []tplFrame, w, h, bitDepth int, baseQ 
 				continue
 			}
 			rs := &stats[ri]
-			px := (b%cols)*tplBlock + st.mvx[b]
-			py := (b/cols)*tplBlock + st.mvy[b]
-			c0, r0 := floorDiv(px, tplBlock), floorDiv(py, tplBlock)
+			px := (b%cols)*bs + st.mvx[b]
+			py := (b/cols)*bs + st.mvy[b]
+			c0, r0 := floorDiv(px, bs), floorDiv(py, bs)
 			for dr := 0; dr < 2; dr++ {
 				for dc := 0; dc < 2; dc++ {
 					cc, rr := c0+dc, r0+dr
 					if cc < 0 || rr < 0 || cc >= cols || rr >= rows {
 						continue
 					}
-					ox := tplBlock - abs(px-cc*tplBlock)
-					oy := tplBlock - abs(py-rr*tplBlock)
+					ox := bs - abs(px-cc*bs)
+					oy := bs - abs(py-rr*bs)
 					if ox <= 0 || oy <= 0 {
 						continue
 					}
-					rs.dep[rr*cols+cc] += amt * float64(ox*oy) / (tplBlock * tplBlock)
+					rs.dep[rr*cols+cc] += amt * float64(ox*oy) / area
 				}
 			}
 		}
@@ -135,6 +149,22 @@ func tplAnalysis(frames []*Picture, order []tplFrame, w, h, bitDepth int, baseQ 
 	return res
 }
 
+// tplFullPel: +-6 coarse search on the downsampled planes, then +-2
+// full-pel refinement.
+func tplFullPel(cur, ref, curDS, refDS *padPlane, bx, by, bs int) (int, int) {
+	dmx, dmy, _ := fullSearch(curDS, refDS, bx/2, by/2, bs/2, bs/2, 0, 0, 6)
+	cx, cy := dmx*2, dmy*2
+	best := sadAt(cur, ref, bx, by, bs, bs, cx, cy)
+	if z := sadAt(cur, ref, bx, by, bs, bs, 0, 0); z <= best {
+		best, cx, cy = z, 0, 0
+	}
+	mx, my, s := fullSearch(cur, ref, bx, by, bs, bs, cx, cy, 2)
+	if s < best {
+		return mx, my
+	}
+	return cx, cy
+}
+
 func floorDiv(a, b int) int {
 	if a >= 0 {
 		return a / b
@@ -142,80 +172,60 @@ func floorDiv(a, b int) int {
 	return -((-a + b - 1) / b)
 }
 
-func hadamardBlock(diff []int32, n int) int64 {
-	var s int64
-	var d [16]int32
-	for y := 0; y < n; y += 4 {
-		for x := 0; x < n; x += 4 {
-			for j := 0; j < 4; j++ {
-				for k := 0; k < 4; k++ {
-					d[j*4+k] = diff[(y+j)*n+x+k]
-				}
-			}
-			s += satd4(&d)
-		}
-	}
-	return s
-}
-
-func tplSATD(cur, ref *srcPlane, bx, by, mx, my int) int64 {
-	var diff [tplBlock * tplBlock]int32
-	for y := 0; y < tplBlock; y++ {
-		for x := 0; x < tplBlock; x++ {
-			diff[y*tplBlock+x] = cur.at(bx+x, by+y) - ref.at(bx+x+mx, by+y+my)
-		}
-	}
-	return hadamardBlock(diff[:], tplBlock)
-}
-
 // tplIntraCost is the best SATD among DC/V/H/average predictors built
 // from source neighbours.
-func tplIntraCost(cur *srcPlane, bx, by int, mid int32) int64 {
-	const n = tplBlock
-	var top, left [n]int32
+func tplIntraCost(cur *padPlane, bx, by, n int, mid uint16, pred []uint16) int64 {
+	var top, left [tplBlock]uint16
 	haveT, haveL := by > 0, bx > 0
-	var sum int32
-	cnt := int32(0)
+	var sum, cnt uint32
+	if haveT {
+		copy(top[:n], cur.row(bx, by-1))
+	}
 	for i := 0; i < n; i++ {
-		top[i], left[i] = mid, mid
-		if haveT {
-			top[i] = cur.at(bx+i, by-1)
-			sum += top[i]
+		if !haveT {
+			top[i] = mid
+		} else {
+			sum += uint32(top[i])
 			cnt++
 		}
 		if haveL {
-			left[i] = cur.at(bx-1, by+i)
-			sum += left[i]
+			left[i] = cur.row(bx-1, by+i)[0]
+			sum += uint32(left[i])
 			cnt++
+		} else {
+			left[i] = mid
 		}
 	}
 	dc := mid
 	if cnt > 0 {
-		dc = (sum + cnt/2) / cnt
+		dc = uint16((sum + cnt/2) / cnt)
 	}
-	var diff [n * n]int32
+	src := cur.row(bx, by)
 	best := int64(math.MaxInt64)
 	for mode := 0; mode < 4; mode++ {
 		if (mode == 1 && !haveT) || (mode == 2 && !haveL) || (mode == 3 && !(haveT && haveL)) {
 			continue
 		}
 		for y := 0; y < n; y++ {
-			for x := 0; x < n; x++ {
-				var p int32
-				switch mode {
-				case 0:
-					p = dc
-				case 1:
-					p = top[x]
-				case 2:
-					p = left[y]
-				case 3:
-					p = (top[x] + left[y]) / 2
+			row := pred[y*n : y*n+n]
+			switch mode {
+			case 0:
+				for x := range row {
+					row[x] = dc
 				}
-				diff[y*n+x] = cur.at(bx+x, by+y) - p
+			case 1:
+				copy(row, top[:n])
+			case 2:
+				for x := range row {
+					row[x] = left[y]
+				}
+			case 3:
+				for x := range row {
+					row[x] = (top[x] + left[y]) / 2
+				}
 			}
 		}
-		best = min(best, hadamardBlock(diff[:], n))
+		best = min(best, encdsp.SATD(src, cur.stride, pred, n, n, n))
 	}
 	return best
 }

@@ -15,6 +15,9 @@ type tileResult struct {
 func (fe *frameEnc[P]) searchTile(fp *frameParams, tr, tc int, frameCDF *CDFContext) {
 	fe.setTile(fp, tr, tc)
 	fe.cdf = *frameCDF
+	if !fp.frameIsIntra {
+		fe.buildMvCosts()
+	}
 	fe.cc.clearAbove()
 	fe.acc.clearAbove()
 	aw := sbWriter[P]{fe: fe, s: sink{}, cdf: &fe.cdf, cc: &fe.acc, cursor: len(fe.blocks)}
@@ -39,6 +42,7 @@ func (fe *frameEnc[P]) syncWorker(w *frameEnc[P]) {
 	*w = *fe
 	w.stackArena, w.stackUsed = arena, 0
 	w.candBuf, w.seenBuf = nil, nil
+	w.mvCost = [2][]int32{}
 	if cc.aboveLevel[0] == nil {
 		cc.alloc(fe.miCols, fe.miRows)
 		acc.alloc(fe.miCols, fe.miRows)
