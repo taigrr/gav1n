@@ -2,7 +2,7 @@
 
 Pure-Go (no cgo, no hand-written .s) AV1 decoder + encoder, full spec
 compliance (all profiles, 8/10/12-bit, 4:0:0/4:2:0/4:2:2/4:4:4), with
-`simd/archsimd` fast paths. Go 1.27, module `github.com/taigrr/gav1n`.
+`simd/archsimd` fast paths. Go 1.27.3, module `github.com/taigrr/gav1n`.
 
 ## References (local)
 
