@@ -1,12 +1,6 @@
 package encoder
 
-import (
-	"fmt"
-	"math"
-	"os"
-)
-
-var rcDebug = os.Getenv("GAV1N_RCDBG") != ""
+import "math"
 
 // statAt returns first-pass stats for display index d, if known.
 func (rc *rateControl) statAt(d int) *fpStats {
@@ -51,8 +45,9 @@ func (rc *rateControl) setTwoPass(st []fpStats) {
 	}
 	av = math.Max(av/math.Max(float64(len(st)), 1), 1e-3)
 	for i := range st {
-		// libaom calculate_modified_err with vbrbias 50, vbrmax 2000%.
-		m := av * math.Pow(math.Max(st[i].codedErr, 1e-3)/av, 0.5)
+		// libaom calculate_modified_err (vbrmax 2000%) with a 0.3 bias, which
+		// measured better than libaom's 0.5 on our first-pass errors.
+		m := av * math.Pow(math.Max(st[i].codedErr, 1e-3)/av, 0.3)
 		rc.modErr[i] = math.Min(m, 20*av)
 	}
 	rc.totalBits = rc.avgBits * float64(len(st))
@@ -121,6 +116,7 @@ func (rc *rateControl) beginGroup(frames []rcFrame, shown []int, ext []rcFrame) 
 		if remErr > 0 {
 			b = remBits * gErr / remErr
 		}
+
 		b = math.Max(0.2*base, math.Min(5*base, b))
 	case rc.mode == RCCBR:
 		// libaom av1_calc_pframe_target_size_one_pass_cbr
@@ -132,6 +128,9 @@ func (rc *rateControl) beginGroup(frames []rcFrame, shown []int, ext []rcFrame) 
 		} else {
 			t += t * math.Min(-diff/one, rc.overPct) / 200
 		}
+		// Steer the buffer back towards the optimal level within about a
+		// second (libaom raises active_worst_quality as the buffer drains).
+		t += (rc.bufLevel - rc.bufOptimal) / math.Max(rc.fps, 1)
 		b = math.Max(n*math.Max(rc.avgBits/16, 200), n*t)
 	default:
 		horizon := math.Max(n, rc.fps/2)
@@ -142,6 +141,9 @@ func (rc *rateControl) beginGroup(frames []rcFrame, shown []int, ext []rcFrame) 
 	l := rc.solve(append(append([]rcFrame(nil), frames...), ext...), b)
 	if rc.started && len(frames) == 1 {
 		step := 12.0
+		if rc.mode == RCCBR && rc.bufLevel < rc.bufOptimal {
+			step += 48 * math.Min(1, (rc.bufOptimal-rc.bufLevel)/math.Max(rc.bufOptimal, 1))
+		}
 		if frames[0].kind == rcKey {
 			step = 40
 		}
@@ -186,10 +188,6 @@ func (rc *rateControl) nextQ() int {
 	rc.level = l
 	rc.curQ = clampInt(int(math.Round(rc.qOf(l, f))), 1, 255)
 	rc.curPred = rc.predict(f, float64(rc.curQ))
-	if rcDebug {
-		fmt.Fprintf(os.Stderr, "rc gi %d kind %d layer %d tpl %v dq %d glevel %.1f level %.1f q %d pred %.0f budget %.0f spent %.0f cplx %.1f\n",
-			rc.gi, f.kind, f.layer, f.tpl, f.tplDq, rc.gLevel, l, rc.curQ, rc.curPred/8, rc.gBudget/8, rc.gSpent/8, f.cplx)
-	}
 	return rc.curQ
 }
 
@@ -231,9 +229,6 @@ func (rc *rateControl) observe(bytes, attempt int) (int, bool) {
 	rc.seen[b] = true
 	big := f.kind == rcKey || f.kind == rcAltref
 	if attempt < rc.maxRecode && ((big && (ratio > 1.4 || ratio < 0.6)) || ratio > 2.5) && abs(nq-rc.curQ) >= 3 {
-		if rcDebug {
-			fmt.Fprintf(os.Stderr, "rc recode bits %.0f pred %.0f q %d -> %d\n", bits/8, rc.curPred/8, rc.curQ, nq)
-		}
 		rc.curQ = nq
 		rc.curPred = rc.predict(f, float64(nq))
 		return nq, true
@@ -306,4 +301,51 @@ type RCConfig struct {
 	// 2 (second pass using Stats).
 	Pass  int
 	Stats []byte
+}
+
+// planAhead returns the qindex of every remaining frame of the group from
+// a single solve (no feedback until the frames are coded).
+func (rc *rateControl) planAhead() []int {
+	rem := rc.group[rc.gi:]
+	qs := make([]int, len(rem))
+	l := rc.gLevel
+	if rc.rated && rc.gi > 0 {
+		l = rc.solve(rc.remaining(), rc.gBudget-rc.gSpent)
+		d := rc.levelDelta()
+		if over := rc.gSpent / math.Max(rc.gBudget, 1); over > 1 {
+			d += 40 * (over - 1)
+		}
+		l = math.Max(rc.gLevel-d, math.Min(rc.gLevel+d, l))
+	}
+	for i := range rem {
+		if !rc.rated {
+			qs[i] = int(math.Round(rc.qOf(float64(rc.crfQ), &rem[i])))
+			if rc.crfQ == 0 {
+				qs[i] = 0
+			}
+			continue
+		}
+		qs[i] = clampInt(int(math.Round(rc.qOf(l, &rem[i]))), 1, 255)
+	}
+	rc.level = l
+	return qs
+}
+
+// prepare sets the q of the next frame to account (planned frames).
+func (rc *rateControl) prepare(q int) {
+	if rc.gi < len(rc.group) {
+		rc.curQ = q
+		rc.curPred = rc.predict(&rc.group[rc.gi], float64(q))
+	}
+}
+
+// allSeen reports whether every remaining frame's bucket has been coded
+// before (so look-ahead q decisions can be trusted).
+func (rc *rateControl) allSeen() bool {
+	for _, f := range rc.group[rc.gi:] {
+		if !rc.seen[bucketOf(f.kind, f.layer)] {
+			return false
+		}
+	}
+	return true
 }

@@ -14,11 +14,12 @@ type rcState struct {
 	prev, prev2 *Picture
 	last        *fpStats
 	cut         int
+	planQ       int
 }
 
 func (e *Encoder) setupRC() error {
 	cfg := &e.cfg
-	e.rcs.cut = -1
+	e.rcs.cut, e.rcs.planQ = -1, -1
 	switch cfg.Pass {
 	case 0, 2:
 	case 1:
@@ -76,9 +77,6 @@ func (e *Encoder) rcArrive(pic *Picture, d int) {
 		th = runtime.GOMAXPROCS(0)
 	}
 	s := firstPass(pic, r.prev, r.prev2, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, th)
-	if os.Getenv("GAV1N_FPDBG") != "" {
-		fmt.Fprintf(os.Stderr, "fp %d %+v\n", d, s)
-	}
 	if r.pass1 {
 		r.out = append(r.out, s)
 	} else {
@@ -102,6 +100,14 @@ func (e *Encoder) rcFrameFor(key, show bool, layer, d, tplDq int, tpl bool) rcFr
 // current rate-control group.
 func (e *Encoder) codeJobRC(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
 	j := e.planFrame(pic, pts, d, key, show, layer)
+	e.encodeRC(j, nil)
+	return e.assembleJob(j)
+}
+
+// encodeRC encodes a planned job with its current q, recoding when the
+// rate model asks for it; later jobs that captured the old output reference are
+// redirected to the recoded one.
+func (e *Encoder) encodeRC(j *frameJob, later []*frameJob) {
 	orig := *j.fp
 	e.runJob(e.core, j)
 	for attempt := 0; j.err == nil; attempt++ {
@@ -112,7 +118,7 @@ func (e *Encoder) codeJobRC(pic *Picture, pts int64, d int, key, show bool, laye
 		fp := j.fp
 		*fp = orig
 		fp.baseQIdx = nq
-		if !key {
+		if !j.key {
 			fp.highPrecMv = nq < 128
 		}
 		if old := fp.outRef; old != nil {
@@ -122,11 +128,23 @@ func (e *Encoder) codeJobRC(pic *Picture, pts int64, d int, key, show bool, laye
 					e.dpbRefs[i] = fp.outRef
 				}
 			}
+			for _, l := range later {
+				if l.existing && l.existRef == old {
+					l.existRef = fp.outRef
+				}
+				if l.fp == nil {
+					continue
+				}
+				for i := range l.fp.refPics {
+					if l.fp.refPics[i] == old {
+						l.fp.refPics[i] = fp.outRef
+					}
+				}
+			}
 		}
 		j.done = make(chan struct{})
 		e.runJob(e.core, j)
 	}
-	return e.assembleJob(j)
 }
 
 // classify returns the rate-control kind, effective layer and golden flag
@@ -159,8 +177,10 @@ func (e *Encoder) baseQ() int {
 	return e.cfg.QIndex
 }
 
-// codeGroupRC codes a mini-GOP (and the pending key frame) serially under
-// rate control.
+// codeGroupRC codes a mini-GOP (and the pending key frame) under rate
+// control in coding order with per-frame feedback. Runs of consecutive
+// non-reference leaves share one look-ahead q solve and are encoded
+// frame-parallel; the decisions never depend on the thread count.
 func (e *Encoder) codeGroupRC(out []Packet, key *queuedPic, keyDelta int, plan []planStep, q []queuedPic, pics []*Picture) ([]Packet, error) {
 	var frames []rcFrame
 	var shown []int
@@ -168,11 +188,14 @@ func (e *Encoder) codeGroupRC(out []Packet, key *queuedPic, keyDelta int, plan [
 		frames = append(frames, e.rcFrameFor(true, true, 0, key.disp, keyDelta, e.tplActive))
 		shown = append(shown, key.disp)
 	}
-	for _, st := range plan {
+	isLeaf := make([]bool, len(plan))
+	for i, st := range plan {
 		if st.show {
 			continue
 		}
-		frames = append(frames, e.rcFrameFor(false, !st.hidden, st.layer, q[st.idx].disp, st.qDelta, e.tplActive))
+		f := e.rcFrameFor(false, !st.hidden, st.layer, q[st.idx].disp, st.qDelta, e.tplActive)
+		isLeaf[i] = f.kind == rcLeaf && noLeafRefs
+		frames = append(frames, f)
 	}
 	for i := range q {
 		shown = append(shown, q[i].disp)
@@ -185,30 +208,80 @@ func (e *Encoder) codeGroupRC(out []Packet, key *queuedPic, keyDelta int, plan [
 		}
 		out = append(out, pk)
 	}
-	for _, st := range plan {
-		it := &q[st.idx]
-		var pk Packet
-		var err error
-		switch {
-		case st.show:
-			j := e.planShowExisting(it.pts, it.disp)
-			e.runJob(e.core, j)
-			pk, err = e.assembleJob(j)
-		case st.hidden:
-			_, err = e.codeJobRC(pics[st.idx], 0, it.disp, false, false, st.layer)
-		default:
-			pk, err = e.codeJobRC(pics[st.idx], it.pts, it.disp, false, true, st.layer)
-		}
+	emit := func(j *frameJob) error {
+		pk, err := e.assembleJob(j)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !st.hidden || st.show {
+		if j.show || j.existing {
 			out = append(out, pk)
 		}
+		return nil
+	}
+	for i := 0; i < len(plan); {
+		st := plan[i]
+		it := &q[st.idx]
+		if st.show {
+			j := e.planShowExisting(it.pts, it.disp)
+			e.runJob(e.core, j)
+			if err := emit(j); err != nil {
+				return nil, err
+			}
+			i++
+			continue
+		}
+		n := 1
+		for isLeaf[i] && i+n < len(plan) && isLeaf[i+n] {
+			n++
+		}
+		if n == 1 || !e.rc.allSeen() {
+			j := e.planFrame(pics[st.idx], it.pts, it.disp, false, !st.hidden, st.layer)
+			if st.hidden {
+				j.pts = 0
+			}
+			e.encodeRC(j, nil)
+			if err := emit(j); err != nil {
+				return nil, err
+			}
+			i++
+			continue
+		}
+		qs := e.rc.planAhead()[:n]
+		wave := make([]*frameJob, n)
+		for k := range wave {
+			s := plan[i+k]
+			w := &q[s.idx]
+			e.rcs.planQ = qs[k]
+			wave[k] = e.planFrame(pics[s.idx], w.pts, w.disp, false, true, s.layer)
+		}
+		e.rcs.planQ = -1
+		e.runJobs(wave)
+		for _, j := range wave {
+			if j.err == nil {
+				e.rc.prepare(j.fp.baseQIdx)
+				if nq, again := e.rc.observe(len(j.payload), 0); again {
+					e.setJobQ(j, nq)
+					j.done = make(chan struct{})
+					e.runJob(e.core, j)
+				}
+			}
+			if err := emit(j); err != nil {
+				return nil, err
+			}
+		}
+		i += n
 	}
 	e.qDelta = 0
 	e.tplActive = false
 	last := copyPicture(&q[len(q)-1].pic)
 	e.gop.prevSrc = &last
 	return out, nil
+}
+
+// setJobQ sets the qindex of a planned (not yet encoded) job.
+func (e *Encoder) setJobQ(j *frameJob, q int) {
+	j.fp.baseQIdx = q
+	if !j.key {
+		j.fp.highPrecMv = q < 128
+	}
 }

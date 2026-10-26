@@ -559,6 +559,7 @@ type frameJob struct {
 	recon     [3][]uint16
 	err       error
 	done      chan struct{}
+	rcDone    bool // rate control already accounted the frame
 }
 
 func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
@@ -585,7 +586,11 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	fp.allowSC = e.decideScreen(pic, key)
 	kind, layer, golden := e.classify(key, show, layer, d)
 	if e.rc != nil {
-		fp.baseQIdx = e.rc.nextQ()
+		if e.rcs.planQ >= 0 {
+			fp.baseQIdx = e.rcs.planQ
+		} else {
+			fp.baseQIdx = e.rc.nextQ()
+		}
 	} else {
 		fp.baseQIdx = e.layerQ(key, layer)
 	}
@@ -683,7 +688,7 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 		return e.emitShowExisting(j), nil
 	}
 	payload := j.payload
-	if e.rc != nil {
+	if e.rc != nil && !j.rcDone {
 		e.rc.finish(len(payload), j.show)
 	}
 	if os.Getenv("GAV1N_FRAMEDBG") != "" {
@@ -822,7 +827,7 @@ var noLeafRefs = os.Getenv("GAV1N_LEAFREF") == ""
 
 // frameThreads is the number of frames encoded concurrently.
 func (e *Encoder) frameThreads() int {
-	if e.rc != nil || e.gopSize() <= 1 {
+	if e.gopSize() <= 1 {
 		return 1
 	}
 	th := e.cfg.Threads

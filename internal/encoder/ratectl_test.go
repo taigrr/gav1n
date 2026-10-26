@@ -30,7 +30,8 @@ func (s *rcSim) bytes(f rcFrame, q int) int {
 
 func runRCSim(t *testing.T, mode, n, gop int) (*rateControl, float64) {
 	cfg := &Config{Width: 640, Height: 360, BitDepth: 8, RateControl: mode, BitrateKbps: 800,
-		FPSNum: 30, FPSDen: 1, KeyInt: 120, QIndex: 100, GopSize: gop}
+		FPSNum: 30, FPSDen: 1, KeyInt: 120, QIndex: 100, GopSize: gop,
+		RCConfig: RCConfig{BufInitialMs: 5000}}
 	rc := newRateControl(cfg)
 	sim := &rcSim{rng: rand.New(rand.NewSource(1)), pixels: 640 * 360}
 	var total float64

@@ -81,6 +81,9 @@ func TestRateControlEncode(t *testing.T) {
 	}{{"vbr", RCVBR, 8, 0}, {"cbr-lowdelay", RCCBR, 1, 0}, {"vbr-2pass", RCVBR, 8, 2}} {
 		cfg := Config{Width: 320, Height: 192, BitDepth: 8, SubX: 1, SubY: 1, Speed: 10, QIndex: 128,
 			RateControl: c.mode, BitrateKbps: 300, FPSNum: 30, FPSDen: 1, GopSize: c.gop, KeyInt: 9999}
+		if c.mode == RCCBR {
+			cfg.BufInitialMs, cfg.BufOptimalMs, cfg.BufSizeMs = 500, 500, 1000
+		}
 		if c.pass == 2 {
 			p1 := cfg
 			p1.Pass = 1
@@ -100,7 +103,7 @@ func TestRateControlEncode(t *testing.T) {
 		kbps := float64(len(outs[0])*8) * 30 / n / 1000
 		tol := 0.06
 		if c.mode == RCCBR {
-			tol = 0.5 // a 6 s buffer absorbs the 1 s clip's key frames
+			tol = 0.25 // two key frames in a 1 s clip against a 1 s buffer
 		}
 		if math.Abs(kbps/300-1) > tol {
 			t.Errorf("%s: %.1f kbps vs 300", c.name, kbps)
