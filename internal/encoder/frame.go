@@ -78,6 +78,7 @@ type frameEnc[P pixel.Pixel] struct {
 	// cdef index per 64x64 (-1 = none signalled)
 	cdefIdx    []int8
 	cdefStride int
+	lr         *lrState[P]
 
 	lfTx      [3][]uint8
 	lfScratch [3][]P

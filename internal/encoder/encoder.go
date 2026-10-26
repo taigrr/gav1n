@@ -383,7 +383,9 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	t1 := time.Now()
 	fe.pickLoopFilter()
 	t2 := time.Now()
+	fe.saveLRCur()
 	fe.pickCdef()
+	fe.pickLR()
 	t3 := time.Now()
 	defer func() {
 		if timing {

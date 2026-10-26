@@ -189,7 +189,7 @@ type frameParams struct {
 	refHints       [spec.REFS_PER_FRAME]int
 	skipModeFrame  [2]int
 	allowWarped    bool
-	gm             gmParams                                // global motion of this frame
+	gm             gmParams                          // global motion of this frame
 	gmPrev         [spec.TOTAL_REFS_PER_FRAME][6]int // PrevGmParams
 	reducedTxSet   bool
 	lrType         [3]int // frame restoration type, coded form (lr_type)

@@ -14,11 +14,13 @@ type sbWriter[P interface{ ~uint8 | ~uint16 }] struct {
 	cdefCoded [4]bool
 	sbRow     int
 	sbCol     int
+	lrRef     lrRefs
 }
 
 func (w *sbWriter[P]) writeSB(r, c int) {
 	w.cdefCoded = [4]bool{}
 	w.sbRow, w.sbCol = r, c
+	w.writeLR(r, c)
 	w.writePartition(r, c, w.fe.sbSize)
 }
 
