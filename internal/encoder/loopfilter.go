@@ -48,7 +48,7 @@ func (fe *frameEnc[P]) lfLevel(lvls *[4]int, row, col, i int) int {
 func (fe *frameEnc[P]) lfEdge(lvls *[4]int, plane, pass, px, py, subX, subY int) (int, int) {
 	x := (px << uint(subX)) * spec.MI_SIZE
 	y := (py << uint(subY)) * spec.MI_SIZE
-	if x >= fe.seq.width || y >= fe.seq.height {
+	if x >= fe.visW[0] || y >= fe.visH[0] {
 		return 0, 0
 	}
 	if (pass == 0 && x == 0) || (pass == 1 && y == 0) {

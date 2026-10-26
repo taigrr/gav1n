@@ -46,6 +46,7 @@ type Config struct {
 	ColorDescribed              bool
 	Primaries, Transfer, Matrix int
 	ChromaSamplePosition        int
+	ToolConfig
 }
 
 // Rate control modes.
@@ -89,6 +90,7 @@ type Encoder struct {
 	keyTPL    bool
 	dpbRefs   [8]any
 	cores     []frameCore
+	ext       encExt
 }
 
 type frameCore interface {
@@ -168,6 +170,7 @@ func New(cfg Config) (*Encoder, error) {
 	s.filterIntra = true
 	s.intraEdge = true
 	s.cdef = true
+	s.restoration = os.Getenv("GAV1N_NOLR") == ""
 	s.orderHint = true
 	s.refFrameMvs = true
 	s.orderHintBits = 7
@@ -175,6 +178,9 @@ func New(cfg Config) (*Encoder, error) {
 	s.colorDescribed = cfg.ColorDescribed
 	s.primaries, s.transfer, s.matrix = cfg.Primaries, cfg.Transfer, cfg.Matrix
 	s.samplePos = cfg.ChromaSamplePosition
+	if err := e.setupTools(); err != nil {
+		return nil, err
+	}
 	if cfg.RateControl != RCCQP || os.Getenv("GAV1N_RC") != "" {
 		e.rc = newRateControl(&e.cfg)
 	}

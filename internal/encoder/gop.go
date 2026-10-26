@@ -80,6 +80,10 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 	g := &e.gop
 	d := g.nextDisp
 	g.nextDisp++
+	if err := e.checkStill(d); err != nil {
+		return nil, err
+	}
+	pic = e.preprocess(pic, d, pts)
 	var out []Packet
 	if e.isKeyDisp(d) {
 		// close the pending GOP before the key frame
@@ -124,6 +128,10 @@ func (e *Encoder) Flush() ([]Packet, error) { return e.flushQueue() }
 func (e *Encoder) EncodeFrame(pic *Picture) ([]byte, error) {
 	d := e.gop.nextDisp
 	e.gop.nextDisp++
+	if err := e.checkStill(d); err != nil {
+		return nil, err
+	}
+	pic = e.preprocess(pic, d, int64(d))
 	key := e.isKeyDisp(d)
 	if key {
 		e.gop.lastKey = d
@@ -593,6 +601,9 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 			fp.refreshFlags = 0
 		}
 	}
+	if e.applyFrameTools(fp, d, show) {
+		golden = true
+	}
 	switch kind {
 	case rcLeaf:
 		fp.lambdaPct = lambdaLeafPct
@@ -610,6 +621,8 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 			e.dpbRefs[i] = fp.outRef
 		}
 	}
+	e.setFrameGrain(fp, d)
+	e.planSuperres(fp)
 	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp,
 		done: make(chan struct{})}
 }
@@ -625,8 +638,8 @@ func (e *Encoder) runJob(core frameCore, j *frameJob) {
 		}
 		return
 	}
-	j.payload, j.err = core.encode(j.pic, j.fp)
-	if j.err == nil && j.show && e.cfg.KeepRecon {
+	j.payload, j.err = e.encodeJob(core, j)
+	if j.err == nil && j.show && e.cfg.KeepRecon && j.recon[0] == nil {
 		for p := 0; p < e.seq.numPlanes; p++ {
 			j.recon[p], _, _ = core.reconPlane(p)
 		}

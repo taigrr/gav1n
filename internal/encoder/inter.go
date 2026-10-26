@@ -383,7 +383,11 @@ func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
 		return
 	}
 	shared := fp.outRef.(*refPic[P])
-	fe.makeRef(shared)
+	if fp.superresDenom != 0 {
+		fe.makeRefUpscaled(shared)
+	} else {
+		fe.makeRef(shared)
+	}
 	shared.orderHint = fp.orderHint
 	shared.frameType = fp.frameType
 	if fp.frameIsIntra {

@@ -8,7 +8,7 @@ func (fe *frameEnc[P]) pickCdef() {
 		return
 	}
 	in := &cdefInput[P]{
-		width: fe.seq.width, height: fe.seq.height,
+		width: fe.visW[0], height: fe.visH[0],
 		miRows: fe.miRows, miCols: fe.miCols,
 		subX: fe.subX, subY: fe.subY, numPlanes: fe.numPlanes, bitDepth: fe.bitDepth,
 		skip: func(r, c int) bool { return fe.grid.at(r, c).skip },

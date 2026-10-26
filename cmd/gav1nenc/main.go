@@ -46,6 +46,15 @@ func main() {
 	quiet := flag.Bool("q", false, "quiet")
 	cpuprofile := flag.String("cpuprofile", "", "write CPU profile to file")
 	gopSize := flag.Int("gop", 16, "hierarchical mini-GOP size (altref distance)")
+	denoise := flag.Int("denoise-noise-level", 0, "denoise strength 0..50 (with --film-grain: 0 = 25)")
+	grain := flag.Bool("film-grain", false, "estimate source noise and signal film grain")
+	grainTable := flag.String("film-grain-table", "", "libaom film grain table to signal")
+	errRes := flag.Bool("error-resilient", false, "error resilient inter frames")
+	sframe := flag.Int("sframe-dist", 0, "S-frame interval (0 = off)")
+	shortRefs := flag.Bool("short-refs", false, "use frame_refs_short_signaling")
+	still := flag.Bool("still-picture", false, "encode a single still picture")
+	reducedStill := flag.Bool("reduced-still-header", false, "still picture with reduced sequence header")
+	noIntraBC := flag.Bool("disable-intrabc", false, "disable intra block copy")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	tune := flag.String("tune", "psnr", "distortion metric to optimize: psnr, ssim")
 	flag.Parse()
@@ -72,6 +81,9 @@ func main() {
 		Speed: *speed, Quality: *cq, Lossless: *lossless,
 		BitrateKbps: *bitrate, KeyframeInterval: *kf, Threads: *threads,
 		GopSize: *gopSize, LowDelay: *lag == 0 || *gopSize == 1,
+		DenoiseLevel: *denoise, FilmGrain: *grain, FilmGrainTable: *grainTable,
+		ErrorResilient: *errRes, SwitchFrameInterval: *sframe, ShortRefs: *shortRefs,
+		StillPicture: *still, ReducedStillHeader: *reducedStill, NoIntraBC: *noIntraBC,
 	}
 	if *speed == 0 {
 		opts.Speed = 1

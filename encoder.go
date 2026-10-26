@@ -55,6 +55,25 @@ type EncoderOptions struct {
 	// Tune selects the metric the encoder optimizes: TunePSNR (default) or
 	// TuneSSIM, which shifts bits from textured to flat regions.
 	Tune Tune
+	// DenoiseLevel (0..50) denoises the input before coding (25 removes
+	// the estimated noise). FilmGrain estimates the input noise and signals
+	// film grain so that decoders resynthesise it; FilmGrainTable instead
+	// signals the parameters of a libaom-format film grain table file.
+	DenoiseLevel   int
+	FilmGrain      bool
+	FilmGrainTable string
+	// ErrorResilient codes inter frames in error resilient mode;
+	// SwitchFrameInterval > 0 inserts an S-frame every n frames (low-delay
+	// only); ShortRefs uses frame_refs_short_signaling.
+	ErrorResilient      bool
+	SwitchFrameInterval int
+	ShortRefs           bool
+	// StillPicture encodes a single still picture (ReducedStillHeader uses
+	// the reduced still picture sequence header).
+	StillPicture       bool
+	ReducedStillHeader bool
+	// NoIntraBC disables intra block copy for screen content.
+	NoIntraBC bool
 	// FrameRateNum/FrameRateDen give the frame rate (default 30/1).
 	FrameRateNum, FrameRateDen int
 	// Color is written into the sequence header when any field is non-zero.
@@ -156,15 +175,23 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		Speed: o.Speed, QIndex: qidx, KeyInt: o.KeyframeInterval,
 		RateControl: rc, BitrateKbps: o.BitrateKbps,
 		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
-		Threads:        o.Threads,
-		GopSize:        gop,
-		Tune:           int(o.Tune),
+		Threads: o.Threads,
+		GopSize: gop,
+		Tune:    int(o.Tune),
+		ToolConfig: encoder.ToolConfig{
+			DenoiseLevel: o.DenoiseLevel, FilmGrain: o.FilmGrain, FilmGrainTable: o.FilmGrainTable,
+			ErrorResilient: o.ErrorResilient, SwitchFrameInterval: o.SwitchFrameInterval, ShortRefs: o.ShortRefs,
+			StillPicture: o.StillPicture, ReducedStillHeader: o.ReducedStillHeader, NoIntraBC: o.NoIntraBC,
+		},
 		ColorDescribed: c.Primaries != 0 || c.Transfer != 0 || c.Matrix != 0,
 		Primaries:      c.Primaries, Transfer: c.Transfer, Matrix: c.Matrix,
 		ChromaSamplePosition: c.ChromaSamplePosition,
 	}
 	if c.FullRange {
 		cfg.ColorRange = 1
+	}
+	if o.StillPicture || o.ReducedStillHeader || o.SwitchFrameInterval > 0 {
+		cfg.GopSize = 1
 	}
 	enc, err := encoder.New(cfg)
 	if err != nil {

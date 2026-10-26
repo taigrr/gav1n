@@ -47,6 +47,7 @@ type seqParams struct {
 	transfer       int
 	matrix         int
 	samplePos      int
+	seqExt
 }
 
 func bitsFor(v int) int {
@@ -66,37 +67,45 @@ func writeOBU(dst []byte, obuType int, payload []byte) []byte {
 func (s *seqParams) write() []byte {
 	w := bitio.NewWriter()
 	w.F(s.profile, 3)
-	w.Bit(0)  // still_picture
-	w.Bit(0)  // reduced_still_picture_header
-	w.Bit(0)  // timing_info_present_flag
-	w.Bit(0)  // initial_display_delay_present_flag
-	w.F(0, 5) // operating_points_cnt_minus_1
-	w.F(0, 12)
-	w.F(s.levelIdx, 5)
-	if s.levelIdx > 7 {
-		w.Bit(0)
+	w.Bool(s.stillPicture)
+	w.Bool(s.reducedStill)
+	if s.reducedStill {
+		w.F(s.levelIdx, 5)
+	} else {
+		w.Bit(0)  // timing_info_present_flag
+		w.Bit(0)  // initial_display_delay_present_flag
+		w.F(0, 5) // operating_points_cnt_minus_1
+		w.F(0, 12)
+		w.F(s.levelIdx, 5)
+		if s.levelIdx > 7 {
+			w.Bit(0)
+		}
 	}
 	w.F(s.widthBits-1, 4)
 	w.F(s.heightBits-1, 4)
 	w.F(s.width-1, s.widthBits)
 	w.F(s.height-1, s.heightBits)
-	w.Bit(0) // frame_id_numbers_present_flag
+	if !s.reducedStill {
+		w.Bit(0) // frame_id_numbers_present_flag
+	}
 	w.Bool(s.use128)
 	w.Bool(s.filterIntra)
 	w.Bool(s.intraEdge)
-	w.Bool(s.interIntra)
-	w.Bool(s.masked)
-	w.Bool(s.warped)
-	w.Bool(s.dualFilter)
-	w.Bool(s.orderHint)
-	if s.orderHint {
-		w.Bool(s.jntComp)
-		w.Bool(s.refFrameMvs)
-	}
-	w.Bit(1) // seq_choose_screen_content_tools (SELECT)
-	w.Bit(1) // seq_choose_integer_mv (SELECT)
-	if s.orderHint {
-		w.F(s.orderHintBits-1, 3)
+	if !s.reducedStill {
+		w.Bool(s.interIntra)
+		w.Bool(s.masked)
+		w.Bool(s.warped)
+		w.Bool(s.dualFilter)
+		w.Bool(s.orderHint)
+		if s.orderHint {
+			w.Bool(s.jntComp)
+			w.Bool(s.refFrameMvs)
+		}
+		w.Bit(1) // seq_choose_screen_content_tools (SELECT)
+		w.Bit(1) // seq_choose_integer_mv (SELECT)
+		if s.orderHint {
+			w.F(s.orderHintBits-1, 3)
+		}
 	}
 	w.Bool(s.superres)
 	w.Bool(s.cdef)
@@ -133,7 +142,7 @@ func (s *seqParams) write() []byte {
 		}
 		w.Bool(s.separateUVDQ)
 	}
-	w.Bit(0) // film_grain_params_present
+	w.Bool(s.filmGrain) // film_grain_params_present
 	w.TrailingBits()
 	return w.Bytes()
 }
@@ -180,6 +189,8 @@ type frameParams struct {
 	refHints       [spec.REFS_PER_FRAME]int
 	skipModeFrame  [2]int
 	allowWarped    bool
+	gm             gmParams                                // global motion of this frame
+	gmPrev         [spec.TOTAL_REFS_PER_FRAME][6]int // PrevGmParams
 	reducedTxSet   bool
 	lrType         [3]int // frame restoration type, coded form (lr_type)
 	lrUnitShift    int
@@ -188,6 +199,7 @@ type frameParams struct {
 	lambdaPct      int                      // lambda scale in percent (0 = 100)
 	refPics        [spec.NUM_REF_FRAMES]any // reference handles (*refPic[P])
 	outRef         any                      // handle produced by this frame (nil if no refresh)
+	frameExt
 
 	// derived
 	miCols, miRows int
@@ -253,22 +265,24 @@ func tileLog2(blk, target int) int {
 
 // writeHeader writes uncompressed_header() (not byte aligned).
 func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
-	w.Bit(0) // show_existing_frame
-	w.F(f.frameType, 2)
-	w.Bool(f.showFrame)
-	if !f.showFrame {
-		w.Bool(f.showable)
-	}
-	if !(f.frameType == spec.SWITCH_FRAME || (f.frameType == spec.KEY_FRAME && f.showFrame)) {
-		w.Bool(f.errorRes)
+	if !s.reducedStill {
+		w.Bit(0) // show_existing_frame
+		w.F(f.frameType, 2)
+		w.Bool(f.showFrame)
+		if !f.showFrame {
+			w.Bool(f.showable)
+		}
+		if !(f.frameType == spec.SWITCH_FRAME || (f.frameType == spec.KEY_FRAME && f.showFrame)) {
+			w.Bool(f.errorRes)
+		}
 	}
 	w.Bool(f.disableCDFUpd)
 	w.Bool(f.allowSC) // allow_screen_content_tools
 	if f.allowSC {
 		w.Bit(0) // force_integer_mv
 	}
-	if f.frameType != spec.SWITCH_FRAME {
-		w.Bit(0) // frame_size_override_flag
+	if f.frameType != spec.SWITCH_FRAME && !s.reducedStill {
+		w.Bool(f.sizeOverride) // frame_size_override_flag
 	}
 	if s.orderHint {
 		w.F(f.orderHint, s.orderHintBits)
@@ -288,16 +302,11 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	}
 	if f.frameIsIntra {
 		f.writeFrameSize(w, s)
-		if f.allowSC {
-			w.Bit(0) // allow_intrabc
+		if f.allowSC && f.superresDenom == 0 {
+			w.Bool(f.allowIntrabc)
 		}
 	} else {
-		if s.orderHint {
-			w.Bit(0) // frame_refs_short_signaling
-		}
-		for i := 0; i < spec.REFS_PER_FRAME; i++ {
-			w.F(f.refFrameIdx[i], 3)
-		}
+		f.writeFrameRefs(w, s)
 		f.writeFrameSize(w, s)
 		w.Bool(f.highPrecMv)
 		if f.interpFilter == spec.SWITCHABLE {
@@ -311,7 +320,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 			w.Bool(f.useRefMvs)
 		}
 	}
-	if !f.disableCDFUpd {
+	if !f.disableCDFUpd && !s.reducedStill {
 		w.Bool(f.disableEndUpd)
 	}
 	// tile_info
@@ -357,7 +366,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	if f.baseQIdx > 0 {
 		w.Bit(0) // delta_q_present
 	}
-	if !f.codedLossless {
+	if !f.codedLossless && !f.allowIntrabc {
 		w.F(f.lfLevel[0], 6)
 		w.F(f.lfLevel[1], 6)
 		if s.numPlanes > 1 && (f.lfLevel[0] != 0 || f.lfLevel[1] != 0) {
@@ -424,6 +433,8 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 				}
 			}
 		}
+	}
+	if !f.codedLossless {
 		w.Bool(f.txModeSelect)
 	}
 	if !f.frameIsIntra {
@@ -438,9 +449,10 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	w.Bool(f.reducedTxSet)
 	if !f.frameIsIntra {
 		for ref := spec.LAST_FRAME; ref <= spec.ALTREF_FRAME; ref++ {
-			w.Bit(0) // is_global
+			w.Bit(0)
 		}
 	}
+	f.writeFilmGrain(w, s)
 }
 
 // skipModeAllowed mirrors the decoder's skip_mode_params derivation and
@@ -492,8 +504,15 @@ func (f *frameParams) skipModeAllowed(s *seqParams) bool {
 }
 
 func (f *frameParams) writeFrameSize(w *bitio.Writer, s *seqParams) {
+	if f.sizeOverride || f.frameType == spec.SWITCH_FRAME {
+		w.F(s.width-1, s.widthBits)
+		w.F(s.height-1, s.heightBits)
+	}
 	if s.superres {
-		w.Bit(0) // use_superres
+		w.Bool(f.superresDenom != 0) // use_superres
+		if f.superresDenom != 0 {
+			w.F(f.superresDenom-spec.SUPERRES_DENOM_MIN, spec.SUPERRES_DENOM_BITS)
+		}
 	}
 	w.Bit(0) // render_and_frame_size_different
 }
