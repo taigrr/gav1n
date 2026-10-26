@@ -361,10 +361,10 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	if fe.fp.interpFilter == spec.SWITCHABLE && fe.sp.interpSearch {
 		passes = append(passes, passSpec{filter: spec.EIGHTTAP_SMOOTH}, passSpec{filter: spec.EIGHTTAP_SHARP})
 	}
-	if fe.fp.motionSwitch && fe.sp.obmc && !obmcDisabled {
+	if fe.fp.motionSwitch && fe.sp.obmc {
 		passes = append(passes, passSpec{filter: -1, motion: spec.OBMC})
 	}
-	if fe.fp.allowWarped && fe.sp.localWarp && !lwDisabled {
+	if fe.fp.allowWarped && fe.sp.localWarp {
 		passes = append(passes, passSpec{filter: -1, motion: spec.LOCALWARP})
 	}
 	bestCand, bestCandCur, bestAny := -1, 0, -1
@@ -443,7 +443,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 			modeRate := fe.interModeRate(&blk, &st, &n) + fe.skipModeRate(r, c, bsize, false)
 			predDist := fe.blockSSE(&g, planes)
-			if ps.motion != spec.SIMPLE && fe.blockSSE(&g, 1) >= fe.interPredSSE {
+			if ps.motion != spec.SIMPLE && fe.blockSSE(&g, 1)*100 >= fe.interPredSSE*int64(fe.sp.motionPrunePct) {
 				continue
 			}
 			if l := fe.blockSSE(&g, 1); l < fe.interPredSSE {

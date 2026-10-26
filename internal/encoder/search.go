@@ -54,10 +54,14 @@ type speedCfg struct {
 	obmc             bool
 	localWarp        bool
 	warpRefine       bool
+	motionPrunePct   int // motion mode RD only if its luma pred SSE < pct% of the best
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
 	spec.D157_PRED, spec.D203_PRED, spec.D67_PRED, spec.SMOOTH_PRED, spec.SMOOTH_V_PRED, spec.SMOOTH_H_PRED, spec.PAETH_PRED}
+
+// speedTweak, when set (tests/experiments), adjusts every speed preset.
+var speedTweak func(*speedCfg)
 
 func speedPreset(speed int) *speedCfg {
 	s := &speedCfg{
@@ -207,6 +211,9 @@ func speedPreset(speed int) *speedCfg {
 		s.lumaModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.PAETH_PRED}
 		s.modePrune = 1
 		s.uvModes = []int{spec.DC_PRED, spec.UV_CFL_PRED}
+	}
+	if speedTweak != nil {
+		speedTweak(s)
 	}
 	return s
 }

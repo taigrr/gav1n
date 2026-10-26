@@ -31,11 +31,6 @@ type motionTools[P pixel.Pixel] struct {
 // motionModeUsed counts coded motion modes (tests/stats).
 var motionModeUsed [3]atomic.Int64
 
-var (
-	obmcDisabled = envOff("GAV1N_OBMC")
-	lwDisabled   = envOff("GAV1N_LOCALWARP")
-)
-
 // motionToolSpeed sets the global/warped motion and OBMC speed features.
 func motionToolSpeed(s *speedCfg, speed int) {
 	switch {
@@ -51,13 +46,16 @@ func motionToolSpeed(s *speedCfg, speed int) {
 	s.obmc = speed <= 6
 	s.localWarp = speed <= 7
 	s.warpRefine = speed <= 4
+	s.motionPrunePct = 100
+	if speed >= 5 {
+		s.motionPrunePct = 90
+	}
 }
 
 // motionFlags returns is_motion_mode_switchable and allow_warped_motion.
 func motionFlags(speed int) (bool, bool) {
 	sp := speedPreset(speed)
-	lw := sp.localWarp && !lwDisabled
-	return (sp.obmc && !obmcDisabled) || lw, lw
+	return sp.obmc || sp.localWarp, sp.localWarp
 }
 
 func isGlobalMode(m int) bool { return m == spec.GLOBALMV || m == spec.GLOBAL_GLOBALMV }

@@ -28,8 +28,6 @@ var gmUsed atomic.Int64
 
 var gmDebug = os.Getenv("GAV1N_GMDBG") != ""
 
-var gmDisabled = os.Getenv("GAV1N_GM") == "0"
-
 // gmTestOverride, when set (tests), forces the global motion of a reference.
 var gmTestOverride func(ref int) (typ int, params [6]int, ok bool)
 
@@ -144,7 +142,7 @@ func (fe *frameEnc[P]) setupGlobalMotion(fp *frameParams) {
 				fp.gm.typ[ref], fp.gm.params[ref] = typ, p
 			}
 		}
-	} else if !gmDisabled && fe.sp.gmSearch > 0 {
+	} else if fe.sp.gmSearch > 0 {
 		seen := map[int]bool{}
 		for _, ref := range fe.activeRefs {
 			slot := fp.refFrameIdx[ref-spec.LAST_FRAME]

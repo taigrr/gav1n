@@ -1,13 +1,9 @@
 package encoder
 
 import (
-	"os"
-
 	"github.com/taigrr/gav1n/internal/dsp/mc"
 	"github.com/taigrr/gav1n/internal/spec"
 )
-
-func envOff(name string) bool { return os.Getenv(name) == "0" }
 
 // overlappedMC applies overlapped block motion compensation (7.11.3.10) to
 // the w x h prediction of plane of the block at (miRow, miCol).

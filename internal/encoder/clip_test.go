@@ -32,6 +32,22 @@ func TestClip(t *testing.T) {
 	nFrames := envInt("GAV1N_FRAMES", 5)
 	q := envInt("GAV1N_Q", 120)
 	speed := envInt("GAV1N_SPEED", 6)
+	// tool ablation: GAV1N_GM=0, GAV1N_OBMC=0, GAV1N_LOCALWARP=0
+	off := func(k string) bool { return os.Getenv(k) == "0" }
+	if off("GAV1N_GM") || off("GAV1N_OBMC") || off("GAV1N_LOCALWARP") {
+		speedTweak = func(s *speedCfg) {
+			if off("GAV1N_GM") {
+				s.gmSearch = 0
+			}
+			if off("GAV1N_OBMC") {
+				s.obmc = false
+			}
+			if off("GAV1N_LOCALWARP") {
+				s.localWarp = false
+			}
+		}
+		defer func() { speedTweak = nil }()
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
