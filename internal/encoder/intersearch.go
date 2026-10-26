@@ -217,6 +217,7 @@ func (fe *frameEnc[P]) storeInterMI(blk *blockInfo, txSize int) {
 
 // searchInterBlock evaluates single reference inter modes for a block.
 func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
+	fe.tmpStackN = 0
 	var g blockGeom
 	fe.setupGeom(&g, r, c, bsize)
 	s0 := &fe.snaps[depth][6]
@@ -242,7 +243,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	var meMv [spec.TOTAL_REFS_PER_FRAME]mv
 	var singleStack [spec.TOTAL_REFS_PER_FRAME]*mvStack
 	for _, ref := range fe.activeRefs {
-		stp := fe.newStack()
+		stp := fe.tmpStack()
 		fe.mvp.findMvStackFrom(&fe.nbScratch, [2]int{ref, spec.NONE}, stp)
 		refs := [2]int{ref, spec.NONE}
 		add := func(mode, idx int) {
@@ -280,7 +281,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 					continue
 				}
 				refs := [2]int{r0, r1}
-				stp := fe.newStack()
+				stp := fe.tmpStack()
 				fe.mvp.findMvStackFrom(&fe.nbScratch, refs, stp)
 				add := func(mode, idx int) {
 					cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
@@ -524,7 +525,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	if fe.skipModeOK(bsize) {
 		s0.restore(fe)
 		refs := fe.fp.skipModeFrame
-		stp := fe.newStack()
+		stp := fe.tmpStack()
 		fe.mvp.findMvStackFrom(&fe.nbScratch, refs, stp)
 		blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true, skip: true, skipMode: true,
 			refFrame: refs, yMode: spec.NEAREST_NEARESTMV,
@@ -546,6 +547,11 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		}
 	}
 	sb.restore(fe)
+	if best.stack != nil {
+		p := fe.newStack()
+		*p = *best.stack
+		best.stack = p
+	}
 	fe.blocks = append(fe.blocks, best)
 	return bestJ
 }
@@ -626,6 +632,17 @@ func (fe *frameEnc[P]) markTx(plane, startX, startY, txSz int) {
 }
 
 const stackChunk = 1024
+
+// tmpStack returns a candidate mvStack valid until the next
+// searchInterBlock call; the chosen block's stack is copied with newStack.
+func (fe *frameEnc[P]) tmpStack() *mvStack {
+	if fe.tmpStackN == len(fe.tmpStacks) {
+		return fe.newStack()
+	}
+	st := &fe.tmpStacks[fe.tmpStackN]
+	fe.tmpStackN++
+	return st
+}
 
 // newStack returns an mvStack valid until the end of the frame.
 func (fe *frameEnc[P]) newStack() *mvStack {

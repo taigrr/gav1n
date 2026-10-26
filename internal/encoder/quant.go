@@ -75,23 +75,20 @@ func quantize(levels, coeffs []int32, n int, scan []uint16, txSz, dcQ, acQ, rndD
 }
 
 var (
-	invScanMu sync.Mutex
-	invScans  = map[*uint16][]uint16{}
+	invScans sync.Map // *uint16 -> []uint16
 )
 
 // inverseScan returns inv with inv[scan[i]] == i (cached per scan table).
 func inverseScan(scan []uint16) []uint16 {
-	invScanMu.Lock()
-	inv, ok := invScans[&scan[0]]
-	if !ok {
-		inv = make([]uint16, len(scan))
-		for i, p := range scan {
-			inv[p] = uint16(i)
-		}
-		invScans[&scan[0]] = inv
+	if v, ok := invScans.Load(&scan[0]); ok {
+		return v.([]uint16)
 	}
-	invScanMu.Unlock()
-	return inv
+	inv := make([]uint16, len(scan))
+	for i, p := range scan {
+		inv[p] = uint16(i)
+	}
+	v, _ := invScans.LoadOrStore(&scan[0], inv)
+	return v.([]uint16)
 }
 
 // divider computes floor(x/d) for 0 <= x < 2^31 as (x*m)>>k.

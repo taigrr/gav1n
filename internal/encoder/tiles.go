@@ -3,6 +3,7 @@ package encoder
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 type tileResult struct {
@@ -68,43 +69,68 @@ func (fe *frameEnc[P]) searchRow(r, ri, nCols int, rowCDF []CDFContext, sync *ro
 	}
 }
 
+// rowSync publishes per-SB-row progress. Readers poll an atomic counter,
+// spin briefly and only then park on the row's own condition variable, so
+// a finished SB wakes at most the row below.
 type rowSync struct {
+	rows []rowProg
+}
+
+type rowProg struct {
+	prog    atomic.Int32
+	waiting atomic.Int32
 	mu      sync.Mutex
-	cond    *sync.Cond
-	prog    []int
-	waiting []int // number of goroutines waiting on each row
+	cond    sync.Cond
+	_       [32]byte // keep rows on separate cache lines
+}
+
+func newRowSync(n int) *rowSync {
+	s := &rowSync{rows: make([]rowProg, n)}
+	for i := range s.rows {
+		s.rows[i].cond.L = &s.rows[i].mu
+	}
+	return s
 }
 
 func (s *rowSync) wait(row, n int) {
 	if row < 0 {
 		return
 	}
-	s.mu.Lock()
-	for s.prog[row] < n {
-		s.waiting[row]++
-		s.cond.Wait()
-		s.waiting[row]--
+	rp := &s.rows[row]
+	for i := 0; i < 64; i++ {
+		if int(rp.prog.Load()) >= n {
+			return
+		}
+		runtime.Gosched()
 	}
-	s.mu.Unlock()
+	rp.mu.Lock()
+	rp.waiting.Add(1)
+	for int(rp.prog.Load()) < n {
+		rp.cond.Wait()
+	}
+	rp.waiting.Add(-1)
+	rp.mu.Unlock()
 }
 
 func (s *rowSync) done(row, n int) {
-	s.mu.Lock()
-	s.prog[row] = n
-	w := s.waiting[row]
-	s.mu.Unlock()
-	if w > 0 {
-		s.cond.Broadcast()
+	rp := &s.rows[row]
+	rp.prog.Store(int32(n))
+	if rp.waiting.Load() > 0 {
+		rp.mu.Lock()
+		rp.cond.Broadcast()
+		rp.mu.Unlock()
 	}
 }
 
 func (fe *frameEnc[P]) searchRowsParallel(fp *frameParams, rows []int, nCols int, rowCDF []CDFContext, nw int) {
-	rs := &rowSync{prog: make([]int, len(rows)), waiting: make([]int, len(rows))}
-	rs.cond = sync.NewCond(&rs.mu)
+	rs := newRowSync(len(rows))
 	for len(fe.rowWorkerPool) < nw {
 		fe.rowWorkerPool = append(fe.rowWorkerPool, &frameEnc[P]{})
 	}
-	results := make([]tileResult, len(rows))
+	for len(fe.rowRes) < len(rows) {
+		fe.rowRes = append(fe.rowRes, tileResult{})
+	}
+	results := fe.rowRes[:len(rows)]
 	var next int
 	var nmu sync.Mutex
 	var wg sync.WaitGroup
@@ -128,13 +154,11 @@ func (fe *frameEnc[P]) searchRowsParallel(fp *frameParams, rows []int, nCols int
 				if ri >= len(rows) {
 					return
 				}
-				w.blocks, w.txbs, w.coefs = w.blocks[:0], w.txbs[:0], w.coefs[:0]
+				res := &results[ri]
+				w.blocks, w.txbs, w.coefs = res.blocks[:0], res.txbs[:0], res.coefs[:0]
 				w.searchRow(rows[ri], ri, nCols, rowCDF, rs)
-				results[ri] = tileResult{
-					blocks: append([]blockInfo(nil), w.blocks...),
-					txbs:   append([]txbInfo(nil), w.txbs...),
-					coefs:  append([]int32(nil), w.coefs...),
-				}
+				res.blocks, res.txbs, res.coefs = w.blocks, w.txbs, w.coefs
+				w.blocks, w.txbs, w.coefs = nil, nil, nil
 			}
 		}()
 	}
@@ -172,8 +196,9 @@ func (fe *frameEnc[P]) syncWorker(w *frameEnc[P]) {
 	snaps := w.snaps
 	blocks, txbs, coefs := w.blocks[:0], w.txbs[:0], w.coefs[:0]
 	arena, used, seq := w.stackArena, w.stackUsed, w.frameSeq
-	rowPool := w.rowWorkerPool
+	rowPool, rowRes := w.rowWorkerPool, w.rowRes
 	*w = *fe
+	w.rowRes = rowRes
 	w.stackArena, w.stackUsed = arena, used
 	if seq != fe.frameSeq {
 		w.stackUsed = 0

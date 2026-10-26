@@ -118,6 +118,9 @@ type frameEnc[P pixel.Pixel] struct {
 	lumaCandBuf   []lumaCand
 	stackArena    [][]mvStack
 	stackUsed     int
+	tmpStacks     [32]mvStack
+	tmpStackN     int
+	rowRes        []tileResult // per SB row search results (row-MT)
 	candBuf       []interCand
 	seenBuf       []interCand
 	threads       int
