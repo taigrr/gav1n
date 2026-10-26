@@ -590,6 +590,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.primaryRef = 0
 		fp.highPrecMv = fp.baseQIdx < 128
 		fp.useRefMvs = e.seq.refFrameMvs
+		fp.motionSwitch, fp.allowWarped = motionFlags(e.cfg.Speed)
 		e.selectRefs(fp, d)
 		if !show {
 			fp.showable = true

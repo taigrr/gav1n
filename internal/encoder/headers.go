@@ -448,9 +448,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	}
 	w.Bool(f.reducedTxSet)
 	if !f.frameIsIntra {
-		for ref := spec.LAST_FRAME; ref <= spec.ALTREF_FRAME; ref++ {
-			w.Bit(0)
-		}
+		f.writeGlobalMotion(w)
 	}
 	f.writeFilmGrain(w, s)
 }

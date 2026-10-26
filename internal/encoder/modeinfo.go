@@ -51,6 +51,7 @@ type blockInfo struct {
 	refMvIdx     int
 	interp       [2]int
 	motionMode   int
+	motionSym    int // motion mode symbol coded (motionSym*)
 	compoundType int
 	compoundIdx  int
 	compGroupIdx int

@@ -177,6 +177,7 @@ func New(cfg Config) (*Encoder, error) {
 	s.masked = sp.compound && sp.compTypes
 	s.jntComp = s.masked
 	s.interIntra = sp.interIntra
+	s.warped = true
 	s.orderHintBits = 7
 	s.colorRange = cfg.ColorRange
 	s.colorDescribed = cfg.ColorDescribed
@@ -379,6 +380,7 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	fp.tileLayout(fe.seq)
 	frameCDF := fe.frameCDF()
 	fe.setupRefs(fp, &frameCDF)
+	fe.setupGlobalMotion(fp)
 
 	// search
 	t0 := time.Now()

@@ -23,6 +23,7 @@ type refPic[P pixel.Pixel] struct {
 	savedOrder [spec.TOTAL_REFS_PER_FRAME]int
 	lfRef      [spec.TOTAL_REFS_PER_FRAME]int
 	lfMode     [2]int
+	gm         [spec.TOTAL_REFS_PER_FRAME][6]int // SavedGmParams
 }
 
 // makeRef snapshots the current reconstruction as a reference.
@@ -118,10 +119,21 @@ func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
 		refFrame := int(cand.refFrame[refList])
 		m := cand.mv[refList]
 		_, ref, refStride, lastX, lastY := fe.refPlane(refFrame, plane)
+		if wp := fe.warpFor(cand, refFrame, w, h); wp != nil {
+			mc.BlockWarp(fe.interPreds[refList][:], ps, ref, refStride, lastX, lastY, wp, x, y, w, h, subX, subY, rnd)
+			if !isCompound && !ii {
+				mc.Put(dst, dstp.stride, fe.interPreds[0][:], ps, w, h, fe.bitDepth)
+				return
+			}
+			continue
+		}
 		sx, sy, stepX, stepY := mc.ScaleMV(x, y, int(m[0]), int(m[1]), subX, subY, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
 		if !isCompound && !ii {
 			mc.PredictSingle(dst, dstp.stride, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
 				int(cand.interp[1]), int(cand.interp[0]), fe.bitDepth, rnd)
+			if cand.motionMode == spec.OBMC {
+				fe.overlappedMC(plane, candRow, candCol, int(cand.miSize), w, h)
+			}
 			return
 		}
 		mc.BlockInterPred(fe.interPreds[refList][:], ps, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
@@ -396,6 +408,7 @@ func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
 	}
 	shared.orderHint = fp.orderHint
 	shared.frameType = fp.frameType
+	shared.gm = fp.gm.params
 	if fp.frameIsIntra {
 		fe.mvp = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols,
 			orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}

@@ -170,6 +170,7 @@ func (fe *frameEnc[P]) interModeRate(blk *blockInfo, st *mvStack, n *interNbr) i
 		}
 	}
 	fe.writeInterIntra(&s, &fe.cdf, blk)
+	writeMotionMode(&s, &fe.cdf, blk)
 	fe.writeCompoundType(&s, &fe.cdf, blk, n)
 	fe.writeInterpFilter(&s, &fe.cdf, blk)
 	return s.cost
@@ -201,6 +202,7 @@ func (fe *frameEnc[P]) storeInterMI(blk *blockInfo, txSize int) {
 				compGroupIdx: blk.cmp.groupIdx(),
 				compoundIdx:  blk.cmp.compIdx(),
 				isInterIntra: blk.cmp.ii,
+				motionMode:   uint8(blk.motionMode),
 			}
 			if blk.cmp.ii {
 				mi.refFrame[1] = spec.INTRA_FRAME
@@ -339,6 +341,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		late   bool
 		filter int
 		comp   int // 1: compound type search, 2: inter-intra search
+		motion int // motion mode trial of the winner (OBMC, LOCALWARP)
 	}
 	passes := []passSpec{{filter: fe.fp.interpFilterOr()}}
 	passes = appendCompPasses(passes, fe.compTypesOn(), fe.interIntraOn(), func(k int) passSpec { return passSpec{comp: k, filter: fe.fp.interpFilterOr()} })
@@ -348,6 +351,12 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	}
 	if fe.fp.interpFilter == spec.SWITCHABLE && fe.sp.interpSearch {
 		passes = append(passes, passSpec{filter: spec.EIGHTTAP_SMOOTH}, passSpec{filter: spec.EIGHTTAP_SHARP})
+	}
+	if fe.fp.motionSwitch && fe.sp.obmc && !obmcDisabled {
+		passes = append(passes, passSpec{filter: -1, motion: spec.OBMC})
+	}
+	if fe.fp.allowWarped && fe.sp.localWarp && !lwDisabled {
+		passes = append(passes, passSpec{filter: -1, motion: spec.LOCALWARP})
 	}
 	bestCand, bestCandCur, bestAny := -1, 0, -1
 	for pass, ps := range passes {
@@ -408,6 +417,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			if testForceComp != nil {
 				testForceComp(&blk)
 			}
+			if !fe.setupMotionMode(&g, &blk, ps.motion) {
+				continue
+			}
 			if !fe.needsInterpFilter(&blk) {
 				blk.interp = [2]int{spec.EIGHTTAP, spec.EIGHTTAP}
 			}
@@ -419,6 +431,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 			modeRate := fe.interModeRate(&blk, &st, &n) + fe.skipModeRate(r, c, bsize, false)
 			predDist := fe.blockSSE(&g, planes)
+			if ps.motion != spec.SIMPLE && fe.blockSSE(&g, 1) >= fe.interPredSSE {
+				continue
+			}
 			if l := fe.blockSSE(&g, 1); l < fe.interPredSSE {
 				fe.interPredSSE = l
 			}
@@ -663,7 +678,7 @@ func (fe *frameEnc[P]) pruneInterCands(g *blockGeom, r, c, bsize int, cands []in
 			interp: [2]int{fe.fp.interpFilterOr(), fe.fp.interpFilterOr()}}
 		blk.txSize = int(spec.Max_Tx_Size_Rect[bsize])
 		var sse int64
-		if fe.sp.fastPrune && cd.refs[1] <= spec.INTRA_FRAME {
+		if fe.sp.fastPrune && cd.refs[1] <= spec.INTRA_FRAME && !(isGlobalMode(cd.mode) && fe.mt.gmWarp[cd.refs[0]]) {
 			sse = fe.fullpelSSE(x, y, w, h, cd.refs[0], cd.m[0])
 		} else {
 			fe.storeInterMI(&blk, blk.txSize)

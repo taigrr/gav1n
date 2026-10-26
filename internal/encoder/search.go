@@ -47,6 +47,12 @@ type speedCfg struct {
 	compoundLastOnly bool
 	txKeep           int
 	fastPrune        bool
+	gmSearch         int // global motion: 0 off, 1..3 reference subsets
+	gmRefine         int // global motion refinement steps
+	gmMaxSegs        int // max error blocks per warp error (0 = all)
+	obmc             bool
+	localWarp        bool
+	warpRefine       bool
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -106,6 +112,7 @@ func speedPreset(speed int) *speedCfg {
 		}
 		s.uvModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.UV_CFL_PRED}
 	}
+	motionToolSpeed(s, speed)
 	if speed >= 6 {
 		s.interFullRD = 4
 		s.lateSubpel = true

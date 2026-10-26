@@ -101,6 +101,7 @@ type frameEnc[P pixel.Pixel] struct {
 	// inter
 	refs          [spec.NUM_REF_FRAMES]*refPic[P]
 	interPreds    [2][128 * 128]int32
+	mt            motionTools[P]
 	mvp           mvPredFrame
 	txTypes       []uint8
 	activeRefs    []int
