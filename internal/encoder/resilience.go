@@ -115,6 +115,7 @@ type frameExt struct {
 	goldIdx       int
 	superresDenom int // SuperresDenom (0 = superres off)
 	allowIntrabc  bool
+	fullPic       *Picture   // superres: full-size source (loop restoration)
 	grain         *fg.Params // nil: apply_grain = 0
 	updateGrain   bool
 	grainRefIdx   int

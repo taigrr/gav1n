@@ -50,9 +50,13 @@ func (w *sbWriter[P]) writeLR(r, c int) {
 		us := lp.unitSize
 		rowStart := (r*(spec.MI_SIZE>>uint(subY)) + us - 1) / us
 		rowEnd := min(lp.rows, ((r+n4)*(spec.MI_SIZE>>uint(subY))+us-1)/us)
-		num := spec.MI_SIZE >> uint(subX)
-		colStart := (c*num + us - 1) / us
-		colEnd := min(lp.cols, ((c+n4)*num+us-1)/us)
+		num, den := spec.MI_SIZE>>uint(subX), us
+		if d := fe.fp.superresDenom; d != 0 {
+			num *= d
+			den *= spec.SUPERRES_NUM
+		}
+		colStart := (c*num + den - 1) / den
+		colEnd := min(lp.cols, ((c+n4)*num+den-1)/den)
 		for ur := rowStart; ur < rowEnd; ur++ {
 			for uc := colStart; uc < colEnd; uc++ {
 				writeLRUnit(&w.s, w.cdf, &w.lrRef, plane, lp.frameType, &lp.units[ur*lp.cols+uc])

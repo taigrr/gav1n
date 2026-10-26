@@ -46,7 +46,7 @@ func (fe *frameEnc[P]) lrSearchSgr(ws *lrSearchWork[P], g *lrUnitGeom, st *lrSta
 		ws.f1 = make([]int32, total)
 	}
 	f0, f1 := ws.f0[:total], ws.f1[:total]
-	src, sst := fe.src[g.p].pix, fe.src[g.p].stride
+	src, sst := fe.lr.frame[g.p].src, fe.lr.frame[g.p].srcStride
 	pmax := int32(1)<<uint(fe.bitDepth) - 1
 	mid := [2]int{int(spec.Sgrproj_Xqd_Mid[0]), int(spec.Sgrproj_Xqd_Mid[1])}
 	bestJ := int64(-1)

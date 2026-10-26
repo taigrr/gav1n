@@ -51,7 +51,7 @@ func (fe *frameEnc[P]) lrLoadUnit(ws *lrSearchWork[P], g *lrUnitGeom) {
 
 // lrSSE returns the SSE of block buf (stride w) against the source.
 func (fe *frameEnc[P]) lrSSE(buf []P, bs int, p, x0, y0, w, h int) int64 {
-	src, st := fe.src[p].pix, fe.src[p].stride
+	src, st := fe.lr.frame[p].src, fe.lr.frame[p].srcStride
 	var e int64
 	for y := range h {
 		sr := src[(y0+y)*st+x0 : (y0+y)*st+x0+w]
@@ -106,7 +106,7 @@ func (fe *frameEnc[P]) lrSolveSym(ws *lrSearchWork[P], g *lrUnitGeom, fixed *[7]
 	var A [3][3]float64
 	var b [3]float64
 	ss := g.w + 2*lr.Pad
-	src, sst := fe.src[g.p].pix, fe.src[g.p].stride
+	src, sst := fe.lr.frame[g.p].src, fe.lr.frame[g.p].srcStride
 	w := g.w
 	for si, sg := range g.segs {
 		h := sg.y1 - sg.y0
@@ -168,7 +168,51 @@ func (fe *frameEnc[P]) lrSolveSym(ws *lrSearchWork[P], g *lrUnitGeom, fixed *[7]
 			A[l][k] = A[k][l]
 		}
 	}
-	return solveSmall(&A, &b, first)
+	return solveClamped(&A, &b, first)
+}
+
+// solveClamped solves the folded system, then pins taps whose quantized
+// value falls outside the coded range to the range limit and re-solves the
+// remaining taps (constrained least squares).
+func solveClamped(A *[3][3]float64, b *[3]float64, first int) ([3]float64, bool) {
+	var pinned [3]bool
+	var pv, last [3]float64
+	for range 3 {
+		a2, b2 := *A, *b
+		for k := first; k < 3; k++ {
+			if !pinned[k] {
+				continue
+			}
+			for l := first; l < 3; l++ {
+				b2[l] -= a2[l][k] * pv[k]
+				a2[l][k] = 0
+				a2[k][l] = 0
+			}
+			a2[k][k] = 1
+			b2[k] = pv[k]
+		}
+		x, ok := solveSmall(&a2, &b2, first)
+		if !ok {
+			return last, last != [3]float64{}
+		}
+		last = x
+		changed := false
+		for k := first; k < 3; k++ {
+			if pinned[k] {
+				continue
+			}
+			lo := float64(spec.Wiener_Taps_Min[k]) / 128
+			hi := float64(spec.Wiener_Taps_Max[k]) / 128
+			if v := math.Round(x[k] * 128); v < float64(spec.Wiener_Taps_Min[k]) || v > float64(spec.Wiener_Taps_Max[k]) {
+				pinned[k], pv[k] = true, min(max(x[k], lo), hi)
+				changed = true
+			}
+		}
+		if !changed {
+			return x, true
+		}
+	}
+	return last, true
 }
 
 // solveSmall solves A x = b over indices [first, 3) by Gaussian

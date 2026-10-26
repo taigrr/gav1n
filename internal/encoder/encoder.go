@@ -173,7 +173,7 @@ func New(cfg Config) (*Encoder, error) {
 	s.filterIntra = true
 	s.intraEdge = true
 	s.cdef = true
-	s.restoration = os.Getenv("GAV1N_NOLR") == ""
+	s.restoration = true
 	s.orderHint = true
 	s.refFrameMvs = true
 	sp := speedPreset(cfg.Speed)

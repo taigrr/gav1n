@@ -28,6 +28,7 @@ type speedCfg struct {
 	rdoq             bool
 	noLoopFilter     bool
 	cdefSpeed        int
+	noLR             bool // skip the loop restoration search
 	meRange          int
 	subpelSteps      int
 	interTxSplit     int
@@ -77,6 +78,7 @@ func speedPreset(speed int) *speedCfg {
 		uvModes:      append(append([]int(nil), allYModes...), spec.UV_CFL_PRED),
 		rdoq:         true,
 		cdefSpeed:    speed,
+		noLR:         speed > lrMaxSpeed,
 		meRange:      16,
 		subpelSteps:  3,
 		interTxSplit: 1,
@@ -201,6 +203,8 @@ func speedPreset(speed int) *speedCfg {
 				s.interFullRD = n
 			case "prunetx":
 				s.pruneTxZero = n != 0
+			case "lr":
+				s.noLR = n == 0
 			case "angles":
 				s.angles = n != 0
 			}

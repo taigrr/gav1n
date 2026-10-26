@@ -70,6 +70,7 @@ func (e *Encoder) encodeJob(core frameCore, j *frameJob) ([]byte, error) {
 		st.cores[fp.superresDenom] = sc
 	}
 	pic := downscalePicture(j.pic, e.cfg.Width, dw, e.cfg.Height, e.seq.subX, e.seq.subY, e.seq.numPlanes, e.cfg.BitDepth == 8)
+	fp.fullPic = j.pic
 	out, err := sc.encode(pic, fp)
 	if err == nil && j.show && e.cfg.KeepRecon {
 		for p := 0; p < e.seq.numPlanes; p++ {
@@ -154,7 +155,11 @@ func (fe *frameEnc[P]) makeRefUpscaled(dst *refPic[P]) {
 				copy(row, d.pix[(visH-1)*d.stride:(visH-1)*d.stride+d.w])
 				continue
 			}
-			lr.UpscaleRow(row[:upW], src.pix[y*src.stride:y*src.stride+maxX+1], maxX, stepX, initX, fe.bitDepth, &sc)
+			if lrs := fe.lr; lrs != nil && lrs.active && lrs.superres {
+				copy(row[:upW], lrs.out[p][y*upW:(y+1)*upW])
+			} else {
+				lr.UpscaleRow(row[:upW], src.pix[y*src.stride:y*src.stride+maxX+1], maxX, stepX, initX, fe.bitDepth, &sc)
+			}
 			for x := upW; x < len(row); x++ {
 				row[x] = row[upW-1]
 			}

@@ -37,10 +37,15 @@ type lrState[P pixel.Pixel] struct {
 	cur    [3][]P // deblocked, pre-CDEF reconstruction
 	out    [3][]P
 	planes [3]lrPlane
+	frame  [3]lrFrame[P]
+	// superres: upscaled CDEF output / deblocked frame; out is then the
+	// full-size reference.
+	superres      bool
+	upCdef, upCur [3][]P
 }
 
 func (fe *frameEnc[P]) lrAllowed() bool {
-	return fe.seq.restoration && !fe.lossless && fe.sp.cdefSpeed <= lrMaxSpeed && fe.lrFrameOK()
+	return fe.seq.restoration && !fe.lossless && !fe.sp.noLR && fe.lrFrameOK()
 }
 
 // saveLRCur keeps a copy of the deblocked frame for the stripe boundaries.
@@ -61,11 +66,11 @@ func lrCountUnits(unitSize, size int) int {
 	return max((size+(unitSize>>1))/unitSize, 1)
 }
 
-func (fe *frameEnc[P]) lrSetupPlane(p, unitSize int) {
-	lp := &fe.lr.planes[p]
+func (fe *frameEnc[P]) lrNewPlane(p, unitSize int) *lrPlane {
+	lp := &lrPlane{}
 	_, subY := fe.planeSub(p)
 	lp.unitSize = unitSize
-	lp.planeW, lp.planeH = fe.visW[p], fe.visH[p]
+	lp.planeW, lp.planeH = fe.lr.frame[p].w, fe.lr.frame[p].h
 	lp.rows = lrCountUnits(unitSize, lp.planeH)
 	lp.cols = lrCountUnits(unitSize, lp.planeW)
 	lp.units = make([]lrUnit, lp.rows*lp.cols)
@@ -87,6 +92,7 @@ func (fe *frameEnc[P]) lrSetupPlane(p, unitSize int) {
 		}
 		lp.segs[ur] = s
 	}
+	return lp
 }
 
 func (lp *lrPlane) unitX(uc int) (int, int) {
@@ -100,12 +106,13 @@ func (lp *lrPlane) unitX(uc int) (int, int) {
 
 // lrSource builds the padded get-source-sample block of segment sg.
 func (fe *frameEnc[P]) lrSource(dst []P, p int, sg lrSeg, x0, w int) {
-	lp := &fe.lr.planes[p]
 	_, subY := fe.planeSub(p)
+	f := &fe.lr.frame[p]
+	planeW, planeH := f.w, f.h
 	sf := &lr.SourceFrame[P]{
-		Cdef: fe.rec[p].pix, CdefStride: fe.rec[p].stride,
-		Cur: fe.lr.cur[p], CurStride: fe.rec[p].stride,
-		PlaneEndX: lp.planeW - 1, PlaneEndY: lp.planeH - 1,
+		Cdef: f.cdef, CdefStride: f.stride,
+		Cur: f.cur, CurStride: f.stride,
+		PlaneEndX: planeW - 1, PlaneEndY: planeH - 1,
 	}
 	sf.StripeStartY = (-8 + sg.stripe*64) >> uint(subY)
 	sf.StripeEndY = sf.StripeStartY + (64 >> uint(subY)) - 1
@@ -145,10 +152,13 @@ func (fe *frameEnc[P]) lrApply() {
 	type job struct{ p, ur int }
 	var jobs []job
 	for p := 0; p < fe.numPlanes; p++ {
+		if st.planes[p].frameType == spec.RESTORE_NONE && !st.superres {
+			continue
+		}
+		st.out[p] = append(st.out[p][:0], st.frame[p].cdef...)
 		if st.planes[p].frameType == spec.RESTORE_NONE {
 			continue
 		}
-		st.out[p] = append(st.out[p][:0], fe.rec[p].pix...)
 		for ur := range st.planes[p].rows {
 			jobs = append(jobs, job{p, ur})
 		}
@@ -156,7 +166,7 @@ func (fe *frameEnc[P]) lrApply() {
 	lrParallel(fe.threads, len(jobs), func(ws *lrApplyWork[P], i int) {
 		p, ur := jobs[i].p, jobs[i].ur
 		lp := &st.planes[p]
-		stride := fe.rec[p].stride
+		stride := st.frame[p].stride
 		for uc := range lp.cols {
 			u := &lp.units[ur*lp.cols+uc]
 			if u.typ == spec.RESTORE_NONE {
@@ -185,7 +195,7 @@ func (fe *frameEnc[P]) lrApply() {
 		}
 	})
 	for p := 0; p < fe.numPlanes; p++ {
-		if st.planes[p].frameType != spec.RESTORE_NONE {
+		if st.planes[p].frameType != spec.RESTORE_NONE && !st.superres {
 			copy(fe.rec[p].pix, st.out[p])
 		}
 	}
