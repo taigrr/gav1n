@@ -21,6 +21,7 @@ type miInfo struct {
 	isInterIntra bool
 	segID        uint8
 	pal          *paletteData // nil: no palette
+	cmp          compInfo
 }
 
 // mv is a motion vector in 1/8 pel units: [0] = row, [1] = col.
@@ -57,6 +58,7 @@ type blockInfo struct {
 	skipMode     bool
 	stack        *mvStack // MV prediction state seen by the decoder for this block
 	pal          *paletteData
+	cmp          compInfo // compound / inter-intra (compound.go)
 }
 
 func blockWidth(bs int) int  { return 4 * int(spec.Num_4x4_Blocks_Wide[bs]) }

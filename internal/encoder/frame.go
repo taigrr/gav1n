@@ -123,6 +123,9 @@ type frameEnc[P pixel.Pixel] struct {
 
 	// screen content tools (palette.go, screen.go)
 	pal paletteScratch
+
+	// compound / inter-intra (compound.go, interintra.go)
+	cs compScratch[P]
 }
 
 func (fe *frameEnc[P]) bd(plane, y, x int) *bool {

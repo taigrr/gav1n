@@ -173,6 +173,10 @@ func New(cfg Config) (*Encoder, error) {
 	s.restoration = os.Getenv("GAV1N_NOLR") == ""
 	s.orderHint = true
 	s.refFrameMvs = true
+	sp := speedPreset(cfg.Speed)
+	s.masked = sp.compound && sp.compTypes
+	s.jntComp = s.masked
+	s.interIntra = sp.interIntra
 	s.orderHintBits = 7
 	s.colorRange = cfg.ColorRange
 	s.colorDescribed = cfg.ColorDescribed

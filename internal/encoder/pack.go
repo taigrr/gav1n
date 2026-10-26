@@ -188,6 +188,8 @@ func (w *sbWriter[P]) writeInterFrameModeInfo(blk *blockInfo, g *blockGeom, cdef
 			writeMv(s, c, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
 		}
 	}
+	fe.writeInterIntra(s, c, blk)
+	fe.writeCompoundType(s, c, blk, &n)
 	fe.writeInterpFilter(s, c, blk)
 	if fe.cfg.txModeSelect && blk.miSize > spec.BLOCK_4X4 && !blk.skip && !fe.lossless {
 		writeVarTx(s, c, &fe.grid, blk)

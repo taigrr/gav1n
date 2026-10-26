@@ -66,6 +66,7 @@ func (fe *frameEnc[P]) interPredictPlane(g *blockGeom, plane int) {
 	baseY := (g.miRow >> uint(subY)) * spec.MI_SIZE
 	candRow := (g.miRow >> uint(subY)) << uint(subY)
 	candCol := (g.miCol >> uint(subX)) << uint(subX)
+	fe.cs.cur, fe.cs.g = fe.grid.at(g.miRow, g.miCol), g
 	predW := blockWidth(g.miSize) >> uint(subX)
 	predH := blockHeight(g.miSize) >> uint(subY)
 	someUseIntra := false
@@ -112,12 +113,13 @@ func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
 	dst := dstp.pix[y*dstp.stride+x:]
 	nref := 1 + b2i(isCompound)
 	const ps = mc.MaxBlock
+	ii := !isCompound && fe.interIntraPredict(plane, x, y, dst, dstp.stride)
 	for refList := 0; refList < nref; refList++ {
 		refFrame := int(cand.refFrame[refList])
 		m := cand.mv[refList]
 		_, ref, refStride, lastX, lastY := fe.refPlane(refFrame, plane)
 		sx, sy, stepX, stepY := mc.ScaleMV(x, y, int(m[0]), int(m[1]), subX, subY, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
-		if !isCompound {
+		if !isCompound && !ii {
 			mc.PredictSingle(dst, dstp.stride, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
 				int(cand.interp[1]), int(cand.interp[0]), fe.bitDepth, rnd)
 			return
@@ -125,7 +127,11 @@ func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
 		mc.BlockInterPred(fe.interPreds[refList][:], ps, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
 			int(cand.interp[1]), int(cand.interp[0]), rnd)
 	}
-	mc.Avg(dst, dstp.stride, fe.interPreds[0][:], fe.interPreds[1][:], ps, w, h, fe.bitDepth, rnd)
+	if ii {
+		fe.interIntraBlend(dst, dstp.stride, plane, w, h, rnd)
+		return
+	}
+	fe.compoundBlend(dst, dstp.stride, plane, w, h, cand, rnd)
 }
 
 // sadPadded computes the luma SAD of the block at (x, y) against the padded

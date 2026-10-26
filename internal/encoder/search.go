@@ -34,6 +34,8 @@ type speedCfg struct {
 	skipIntraIfSkip  bool
 	skipDupNew       bool
 	compound         bool
+	compTypes        bool // wedge / diffwtd / distance compound search
+	interIntra       bool // inter-intra search
 	pruneTxZero      bool
 	interFullRD      int
 	intraPrune       bool
@@ -68,6 +70,8 @@ func speedPreset(speed int) *speedCfg {
 		subpelSteps:  3,
 		interTxSplit: 1,
 		compound:     true,
+		compTypes:    true,
+		interIntra:   true,
 		interpSearch: true,
 	}
 	switch {
@@ -110,6 +114,10 @@ func speedPreset(speed int) *speedCfg {
 		s.interTxSplit = 0
 		s.skipIntraIfSkip = true
 		s.skipDupNew = true
+	}
+	if speed >= 7 {
+		s.compTypes = false
+		s.interIntra = false
 	}
 	if speed >= 8 {
 		s.subpelSteps = 2
@@ -164,6 +172,10 @@ func speedPreset(speed int) *speedCfg {
 				s.txKeep = n
 			case "complast":
 				s.compoundLastOnly = n != 0
+			case "comptypes":
+				s.compTypes = n != 0
+			case "interintra":
+				s.interIntra = n != 0
 			case "interp":
 				s.interpSearch = n != 0
 			case "latetx":

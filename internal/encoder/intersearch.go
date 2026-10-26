@@ -169,6 +169,8 @@ func (fe *frameEnc[P]) interModeRate(blk *blockInfo, st *mvStack, n *interNbr) i
 			writeMv(&s, &fe.cdf, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
 		}
 	}
+	fe.writeInterIntra(&s, &fe.cdf, blk)
+	fe.writeCompoundType(&s, &fe.cdf, blk, n)
 	fe.writeInterpFilter(&s, &fe.cdf, blk)
 	return s.cost
 }
@@ -194,6 +196,14 @@ func (fe *frameEnc[P]) storeInterMI(blk *blockInfo, txSize int) {
 				skip:     blk.skip,
 				skipMode: blk.skipMode,
 				isInter:  true,
+				cmp:      blk.cmp,
+
+				compGroupIdx: blk.cmp.groupIdx(),
+				compoundIdx:  blk.cmp.compIdx(),
+				isInterIntra: blk.cmp.ii,
+			}
+			if blk.cmp.ii {
+				mi.refFrame[1] = spec.INTRA_FRAME
 			}
 			if blk.refFrame[1] <= spec.INTRA_FRAME {
 				mi.mv[1] = mv{}
@@ -328,8 +338,11 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	type passSpec struct {
 		late   bool
 		filter int
+		comp   int // 1: compound type search, 2: inter-intra search
 	}
 	passes := []passSpec{{filter: fe.fp.interpFilterOr()}}
+	passes = appendCompPasses(passes, fe.compTypesOn(), fe.interIntraOn(), func(k int) passSpec { return passSpec{comp: k, filter: fe.fp.interpFilterOr()} })
+	fe.cs.resetTrack()
 	if fe.sp.lateTxType {
 		passes = append(passes, passSpec{late: true, filter: -1})
 	}
@@ -338,10 +351,19 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	}
 	bestCand, bestCandCur, bestAny := -1, 0, -1
 	for pass, ps := range passes {
-		fe.dctOnly = pass == 0 && fe.sp.lateTxType
+		fe.dctOnly = (pass == 0 || ps.comp != 0) && fe.sp.lateTxType
 		list := cands
 		filter := ps.filter
-		if pass > 0 {
+		var cmpOv compInfo
+		if ps.comp != 0 {
+			s0.restore(fe)
+			idx, ci, ok := fe.compSearch(ps.comp, &g, cands, &n, filter)
+			if !ok {
+				continue
+			}
+			list, cmpOv, bestCandCur = cands[idx:idx+1], ci, idx
+		} else if pass > 0 {
+			cmpOv = best.cmp
 			idx := bestAny
 			if ps.late {
 				idx = bestCand
@@ -382,6 +404,10 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				interp: [2]int{filter, filter}}
 			blk.mv = cd.m
 			blk.stack = cd.st
+			blk.cmp = cmpOv
+			if testForceComp != nil {
+				testForceComp(&blk)
+			}
 			if !fe.needsInterpFilter(&blk) {
 				blk.interp = [2]int{spec.EIGHTTAP, spec.EIGHTTAP}
 			}
@@ -441,12 +467,15 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 						blk.skip = false
 						blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 						bestJ, best = candBestJ, blk
-						if pass == 0 {
+						if pass == 0 || ps.comp != 0 {
 							bestCand, bestAny = bestCandCur, bestCandCur
 						}
 						sb.save(fe, r, c, bsize, 7, true, s0)
 					}
 				}
+			}
+			if pass == 0 {
+				fe.cs.track(ci, cd.refs, candBestJ)
 			}
 			if candSplit < 0 && jSkip < bestJ {
 				// skipped block: prediction only, maximal transform size
@@ -458,7 +487,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				fe.appendSkipTxbs(&g)
 				blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 				bestJ, best = jSkip, blk
-				if pass == 0 {
+				if pass == 0 || ps.comp != 0 {
 					bestCand, bestAny = -1, bestCandCur
 				}
 				sb.save(fe, r, c, bsize, 7, true, s0)
