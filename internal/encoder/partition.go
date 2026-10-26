@@ -13,7 +13,7 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 		return 0
 	}
 	if bsize < spec.BLOCK_8X8 {
-		return fe.searchBlock(r, c, bsize, depth+1)
+		return fe.searchBlockSeg(r, c, bsize, depth+1)
 	}
 	num4x4 := int(spec.Num_4x4_Blocks_Wide[bsize])
 	half := num4x4 >> 1
@@ -99,16 +99,16 @@ func (fe *frameEnc[P]) evalPartition(r, c, bsize, p, half int, hasRows, hasCols 
 	var j int64
 	switch p {
 	case spec.PARTITION_NONE:
-		j = fe.searchBlock(r, c, subSize, depth)
+		j = fe.searchBlockSeg(r, c, subSize, depth)
 	case spec.PARTITION_HORZ:
-		j = fe.searchBlock(r, c, subSize, depth)
+		j = fe.searchBlockSeg(r, c, subSize, depth)
 		if hasRows && j < budget {
-			j += fe.searchBlock(r+half, c, subSize, depth)
+			j += fe.searchBlockSeg(r+half, c, subSize, depth)
 		}
 	case spec.PARTITION_VERT:
-		j = fe.searchBlock(r, c, subSize, depth)
+		j = fe.searchBlockSeg(r, c, subSize, depth)
 		if hasCols && j < budget {
-			j += fe.searchBlock(r, c+half, subSize, depth)
+			j += fe.searchBlockSeg(r, c+half, subSize, depth)
 		}
 	case spec.PARTITION_SPLIT:
 		j = fe.searchPartition(r, c, subSize, depth)

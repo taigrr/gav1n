@@ -56,6 +56,9 @@ func main() {
 	reducedStill := flag.Bool("reduced-still-header", false, "still picture with reduced sequence header")
 	noIntraBC := flag.Bool("disable-intrabc", false, "disable intra block copy")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
+	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
+	deltaLF := flag.Int("delta-lf", 0, "per-superblock loop filter deltas with delta q: 0 off, 1 single, 2 multi")
+	qm := flag.Bool("qm", false, "enable quantizer matrices")
 	tune := flag.String("tune", "psnr", "distortion metric to optimize: psnr, ssim")
 	passes := flag.Int("passes", 1, "number of passes (1 or 2)")
 	pass := flag.Int("pass", 0, "run only this pass of a 2-pass encode (1 or 2, with --fpf)")
@@ -99,6 +102,7 @@ func main() {
 	if *speed == 0 {
 		opts.Speed = 1
 	}
+	opts.AQMode, opts.DeltaLF, opts.QuantMatrix = gav1n.AQMode(*aqMode), *deltaLF, *qm
 	switch *tune {
 	case "psnr":
 		opts.Tune = gav1n.TunePSNR

@@ -129,6 +129,12 @@ type frameEnc[P pixel.Pixel] struct {
 	// screen content tools (palette.go, screen.go)
 	pal paletteScratch
 
+	// segmentation / delta q / qm (segment.go)
+	segScr  *segScratch[P]
+	curSeg  int
+	noResid bool
+	curQM   []uint8
+
 	// compound / inter-intra (compound.go, interintra.go)
 	cs compScratch[P]
 }

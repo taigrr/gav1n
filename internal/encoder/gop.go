@@ -165,6 +165,7 @@ type planStep struct {
 	hidden bool
 	show   bool // show_existing of a hidden frame
 	qDelta int
+	tpl    *tplMap
 }
 
 // gopPlan returns the coding order of a mini-GOP of n frames.
@@ -236,6 +237,7 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	}
 	if key != nil {
 		e.qDelta, e.keyTPL = keyDelta, e.tplActive
+		e.tplMapCur, e.tplKeyMap = e.tplKeyMap, nil
 		pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
 		e.keyTPL = false
 		if err != nil {
@@ -249,6 +251,7 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	for _, st := range plan {
 		it := &q[st.idx]
 		e.qDelta = st.qDelta
+		e.tplMapCur = st.tpl
 		switch {
 		case st.show:
 			jobs = append(jobs, e.planShowExisting(it.pts, it.disp))
@@ -295,6 +298,7 @@ func (e *Encoder) finishJobs(out []Packet, jobs []*frameJob, q []queuedPic) ([]P
 		}
 	}
 	e.qDelta = 0
+	e.tplMapCur = nil
 	e.tplActive = false
 	last := copyPicture(&q[len(q)-1].pic)
 	g.prevSrc = &last
@@ -371,9 +375,15 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 	for i, si := range steps {
 		if si < 0 {
 			keyDelta = res.qDelta[i] * keyTPLScale / 100
+			if i < len(res.maps) {
+				e.tplKeyMap = res.maps[i]
+			}
 			continue
 		}
 		plan[si].qDelta = res.qDelta[i] * tplScale / 100
+		if i < len(res.maps) {
+			plan[si].tpl = res.maps[i]
+		}
 		if os.Getenv("GAV1N_TPLDBG") != "" {
 			fmt.Fprintf(os.Stderr, "tpl idx %d layer %d hidden %v dq %d r0 %.3f\n", plan[si].idx, plan[si].layer, plan[si].hidden, res.qDelta[i], res.r0[i])
 		}
@@ -640,6 +650,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	case rcKey, rcAltref:
 		fp.lambdaPct = lambdaAnchorPct
 	}
+	e.planAQ(fp, kind)
 	// reference handles seen by this frame, and the handle it produces
 	fp.refPics = e.dpbRefs
 	if fp.refreshFlags != 0 {

@@ -23,6 +23,7 @@ type refPic[P pixel.Pixel] struct {
 	savedOrder [spec.TOTAL_REFS_PER_FRAME]int
 	lfRef      [spec.TOTAL_REFS_PER_FRAME]int
 	lfMode     [2]int
+	aq         *aqRef
 	gm         [spec.TOTAL_REFS_PER_FRAME][6]int // SavedGmParams
 }
 
@@ -414,6 +415,7 @@ func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
 			orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
 	}
 	shared.motion = fe.mvp.storeMotion(fp.frameType)
+	fe.saveAQRef(shared)
 	if fp.disableEndUpd || fp.disableCDFUpd {
 		shared.cdf = *frameCDF
 	} else {

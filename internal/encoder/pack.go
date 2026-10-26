@@ -15,12 +15,17 @@ type sbWriter[P interface{ ~uint8 | ~uint16 }] struct {
 	sbRow     int
 	sbCol     int
 	lrRef     lrRefs
+	aq        aqWriter
 }
 
 func (w *sbWriter[P]) writeSB(r, c int) {
 	w.cdefCoded = [4]bool{}
 	w.sbRow, w.sbCol = r, c
+	if w.fe.fp.aq != nil {
+		w.fe.resetBlockQuant()
+	}
 	w.writeLR(r, c)
+	w.aqStartSB(r, c)
 	w.writePartition(r, c, w.fe.sbSize)
 }
 
@@ -109,12 +114,15 @@ func (w *sbWriter[P]) writeBlock(r, c, bsize int) {
 	if fe.cdefIdx != nil {
 		cdefIdx = int(fe.cdefIdx[(r>>4)*fe.cdefStride+(c>>4)])
 	}
-	if !blk.skip && cdefPending && fe.cfg.cdefEnabled && !fe.lossless {
+	if !blk.skip && cdefPending && fe.cfg.cdefEnabled && !fe.fp.codedLossless {
 		w.cdefCoded[fb] = true
 	}
 	b := *blk
 	b.cdefIdx = cdefIdx
-	if fe.fp.frameIsIntra {
+	w.aqBeginBlock(blk)
+	if fe.fp.frameIsIntra && fe.fp.aq != nil {
+		w.writeIntraFrameModeInfoAQ(&b, &g, cdefPending)
+	} else if fe.fp.frameIsIntra {
 		writeIntraFrameModeInfo(&w.s, w.cdf, &fe.grid, &fe.cfg, &b, g.hasChroma, cdefPending)
 	} else {
 		w.writeInterFrameModeInfo(&b, &g, cdefPending)
@@ -161,28 +169,40 @@ func (w *sbWriter[P]) writeInterFrameModeInfo(blk *blockInfo, g *blockGeom, cdef
 	s := &w.s
 	r, col := blk.miRow, blk.miCol
 	n := fe.grid.interNbr(r, col)
+	w.interSegID(blk, true)
 	if fe.fp.skipModePres && blockWidth(blk.miSize) >= 8 && blockHeight(blk.miSize) >= 8 {
 		s.symbol(b2i(blk.skipMode), c.SkipMode[fe.grid.skipModeCtx(r, col)][:])
-		if blk.skipMode {
-			return
-		}
 	}
-	s.symbol(b2i(blk.skip), c.Skip[fe.grid.skipCtx(r, col)][:])
-	if cdefPending && !blk.skip && fe.cfg.cdefEnabled && !fe.lossless {
+	if !blk.skipMode && w.skipCoded(blk) {
+		s.symbol(b2i(blk.skip), c.Skip[fe.grid.skipCtx(r, col)][:])
+	}
+	w.interSegID(blk, false)
+	if cdefPending && !blk.skip && fe.cfg.cdefEnabled && !fe.fp.codedLossless {
 		s.literal(blk.cdefIdx, fe.cfg.cdefBits)
 	}
-	s.symbol(b2i(blk.isInter), c.IsInter[n.isInterCtx()][:])
+	w.writeDeltas(blk)
+	if blk.skipMode {
+		return
+	}
+	inferInter, inferRefs, inferMode := w.segInferred(blk)
+	if !inferInter {
+		s.symbol(b2i(blk.isInter), c.IsInter[n.isInterCtx()][:])
+	}
 	if !blk.isInter {
 		s.symbol(blk.yMode, c.YMode[spec.Size_Group[blk.miSize]][:])
 		writeIntraModesTail(s, c, &fe.grid, &fe.cfg, blk, g.hasChroma)
 		writeTxSizeIntra(s, c, &fe.grid, &fe.cfg, blk)
 		return
 	}
-	writeRefFrames(s, c, &n, fe.fp.referenceSel, g.bw4, g.bh4, blk.refFrame)
+	if !inferRefs {
+		writeRefFrames(s, c, &n, fe.fp.referenceSel, g.bw4, g.bh4, blk.refFrame)
+	}
 	st := blk.stack
 	compound := blk.refFrame[1] > spec.INTRA_FRAME
-	writeInterMode(s, c, st, blk.yMode, blk.refMvIdx, compound)
-	for i := 0; i < 1+b2i(compound); i++ {
+	if !inferMode {
+		writeInterMode(s, c, st, blk.yMode, blk.refMvIdx, compound)
+	}
+	for i := 0; i < 1+b2i(compound) && !inferMode; i++ {
 		if getMode(blk.yMode, i) == spec.NEWMV {
 			p := predMvFor(st, blk.yMode, blk.refMvIdx, i)
 			writeMv(s, c, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)

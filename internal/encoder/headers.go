@@ -199,6 +199,8 @@ type frameParams struct {
 	lambdaPct      int                      // lambda scale in percent (0 = 100)
 	refPics        [spec.NUM_REF_FRAMES]any // reference handles (*refPic[P])
 	outRef         any                      // handle produced by this frame (nil if no refresh)
+	aq             *aqFrame                 // segmentation / delta q / qm (segment.go)
+	aqp            aqPlan
 	frameExt
 
 	// derived
@@ -361,11 +363,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 			writeDeltaQ(w, f.dqVAc)
 		}
 	}
-	w.Bit(0) // using_qmatrix
-	w.Bit(0) // segmentation_enabled
-	if f.baseQIdx > 0 {
-		w.Bit(0) // delta_q_present
-	}
+	f.writeQMSegDelta(w, s)
 	if !f.codedLossless && !f.allowIntrabc {
 		w.F(f.lfLevel[0], 6)
 		w.F(f.lfLevel[1], 6)

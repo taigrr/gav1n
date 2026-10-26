@@ -336,6 +336,9 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		types[0] = fe.chromaTxType(b, txSz, m.mode)
 		nt = 1
 	}
+	if fe.noResid {
+		nt = 0
+	}
 	dcQ, acQ := fe.dcQ[plane], fe.acQ[plane]
 	if k := fe.sp.txKeep; k > 0 && nt > k && !fe.lossless {
 		// rank transform types by coefficient L1 norm (sparsity proxy)
@@ -383,7 +386,14 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		if fe.sp.rdoq {
 			rndDC, rndAC = 64, 64
 		}
-		eob := quantize(fe.levelBuf[:], coefs, n, scan, txSz, dcQ, acQ, rndDC, rndAC)
+		qm := fe.qmFor(plane, txSz, txType)
+		fe.curQM = qm
+		var eob int
+		if qm != nil {
+			eob = quantizeQM(fe.levelBuf[:], coefs, n, scan, txSz, dcQ, acQ, rndDC, rndAC, qm)
+		} else {
+			eob = quantize(fe.levelBuf[:], coefs, n, scan, txSz, dcQ, acQ, rndDC, rndAC)
+		}
 		if eob == 0 {
 			continue
 		}
@@ -398,7 +408,11 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		restoreCtx()
 		tmp := fe.tmpBuf[:w*h]
 		copy(tmp, pred)
-		dequantize(fe.dqBuf[:], fe.levelBuf[:], n, scan, eob, txSz, dcQ, acQ, fe.bitDepth)
+		if qm != nil {
+			dequantizeQM(fe.dqBuf[:], fe.levelBuf[:], n, scan, eob, txSz, dcQ, acQ, fe.bitDepth, qm)
+		} else {
+			dequantize(fe.dqBuf[:], fe.levelBuf[:], n, scan, eob, txSz, dcQ, acQ, fe.bitDepth)
+		}
 		itx.InvTxfmAdd(tmp, w, fe.dqBuf[:n], txSz, txType, eob, fe.lossless, fe.bitDepth)
 		dist := fe.sseClip(plane, startX, startY, w, h, tmp, w)
 		j := fe.rd(s.cost, dist)

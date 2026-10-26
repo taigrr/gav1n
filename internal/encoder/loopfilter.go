@@ -42,7 +42,8 @@ func (fe *frameEnc[P]) lfLevel(lvls *[4]int, row, col, i int) int {
 		}
 	}
 	fp := fe.fp
-	return lf.Level(lvls[i], 0, false, 0, fp.lfDeltaEnabled, ref, fp.lfRefDeltas[ref], fp.lfModeDeltas[modeType])
+	dlf, segOn, segData := fe.aqLfParams(mi, row, col, i)
+	return lf.Level(lvls[i], dlf, segOn, segData, fp.lfDeltaEnabled, ref, fp.lfRefDeltas[ref], fp.lfModeDeltas[modeType])
 }
 
 func (fe *frameEnc[P]) lfEdge(lvls *[4]int, plane, pass, px, py, subX, subY int) (int, int) {
@@ -266,6 +267,9 @@ func (fe *frameEnc[P]) pickLoopFilter() {
 		fp.lfLevel[2], fp.lfLevel[3] = lu, lv2
 	}
 	lv := fp.lfLevel
+	if lv[0] == 0 && lv[1] == 0 {
+		return
+	}
 	for p := 0; p < fe.numPlanes; p++ {
 		if p > 0 && lv[p+1] == 0 {
 			continue

@@ -203,6 +203,7 @@ func (fe *frameEnc[P]) syncWorker(w *frameEnc[P]) {
 	blocks, txbs, coefs := w.blocks[:0], w.txbs[:0], w.coefs[:0]
 	arena, used, seq := w.stackArena, w.stackUsed, w.frameSeq
 	rowPool, rowRes := w.rowWorkerPool, w.rowRes
+	segScr := w.segScr
 	*w = *fe
 	w.rowRes = rowRes
 	w.stackArena, w.stackUsed = arena, used
@@ -221,6 +222,7 @@ func (fe *frameEnc[P]) syncWorker(w *frameEnc[P]) {
 	w.mvp.grid = &w.grid
 	w.workers = nil
 	w.rowWorkerPool = rowPool
+	w.segScr = segScr
 }
 
 func (fe *frameEnc[P]) searchTiles(fp *frameParams, frameCDF *CDFContext) {

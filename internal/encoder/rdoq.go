@@ -161,6 +161,9 @@ func (fe *frameEnc[P]) optimizeTxb(levels, coeffs []int32, scan []uint16, eob, t
 		if pos == 0 {
 			q = int64(dcQ)
 		}
+		if qm := fe.curQM; qm != nil {
+			q = int64(qmStep(int(q), qm[pos]))
+		}
 		a := int64(coeffs[pos])
 		if a < 0 {
 			a = -a

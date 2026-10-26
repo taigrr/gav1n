@@ -58,6 +58,10 @@ func (fe *frameEnc[P]) lumaInterTx(g *blockGeom, leaf int, fn func(x, y int)) {
 	lh := int(spec.Tx_Height[leaf])
 	maxX := fe.miCols * spec.MI_SIZE
 	maxY := fe.miRows * spec.MI_SIZE
+	if fe.lossless {
+		fe.lumaLosslessTx(g, fn)
+		return
+	}
 	var rec func(x, y, w, h int)
 	rec = func(x, y, w, h int) {
 		if x >= maxX || y >= maxY {
@@ -303,6 +307,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			}
 		}
 	}
+	cands = fe.segFilterCands(cands)
 	seen := fe.seenBuf[:0]
 	defer func() { fe.seenBuf = seen[:0] }()
 	isSeen := func(cd *interCand) bool {

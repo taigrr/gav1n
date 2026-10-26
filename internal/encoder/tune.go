@@ -103,9 +103,14 @@ func (m *ssimMap) scale(r, c, w4, h4 int) float64 {
 // setBlockLambda sets fe.lambda for the block at (r, c) of size bsize
 // according to the tuning mode.
 func (fe *frameEnc[P]) setBlockLambda(r, c, bsize int) {
+	base := fe.frameLambda
+	if fe.fp.aq != nil {
+		base = fe.setBlockQuant(r, c, bsize)
+		fe.lambda = base
+	}
 	if fe.tune != TuneSSIM || fe.ssim.factor == nil {
 		return
 	}
 	s := fe.ssim.scale(r, c, blockWidth(bsize)>>2, blockHeight(bsize)>>2)
-	fe.lambda = max(int64(float64(fe.frameLambda)*s+0.5), 1)
+	fe.lambda = max(int64(float64(base)*s+0.5), 1)
 }

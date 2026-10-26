@@ -18,6 +18,14 @@ type tplFrame struct {
 type tplResult struct {
 	qDelta []int
 	r0     []float64
+	maps   []*tplMap
+}
+
+// tplMap holds per-block TPL intra and propagated costs of one frame in
+// full-resolution blocks of bs pixels.
+type tplMap struct {
+	bs, cols, rows int
+	intra, dep     []float64
 }
 
 const tplBlock = 16
@@ -139,6 +147,11 @@ func tplAnalysis(sc *srcCache, frames []*Picture, order []tplFrame, w, h, bitDep
 			r0 = ic / (ic + dep)
 		}
 		res.r0[i] = r0
+		fb := bs
+		if fast {
+			fb = 2 * bs
+		}
+		res.maps = append(res.maps, &tplMap{bs: fb, cols: cols, rows: rows, intra: stats[i].intra, dep: stats[i].dep})
 		target := baseStep * math.Sqrt(r0)
 		q := baseQ
 		for q > 1 && float64(spec.Ac_Qlookup[bdIdx][q-1]) >= target {

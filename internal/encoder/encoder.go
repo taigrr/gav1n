@@ -42,7 +42,15 @@ type Config struct {
 	// Tune selects the distortion metric (TunePSNR, TuneSSIM).
 	Tune int
 	// KeepRecon records the reconstruction of every shown frame (tests).
-	KeepRecon                   bool
+	KeepRecon bool
+	// AQMode selects adaptive quantization (AQNone, AQVariance, AQComplexity,
+	// AQCyclic, AQDeltaQ).
+	AQMode int
+	// DeltaLF enables per-superblock loop filter deltas with delta q
+	// (0 off, 1 single, 2 per edge/plane).
+	DeltaLF int
+	// QM enables quantizer matrices.
+	QM                          bool
 	ColorDescribed              bool
 	Primaries, Transfer, Matrix int
 	ChromaSamplePosition        int
@@ -91,6 +99,9 @@ type Encoder struct {
 	keyTPL    bool
 	dpbRefs   [8]any
 	cores     []frameCore
+	aqs       aqEncState
+	tplMapCur *tplMap
+	tplKeyMap *tplMap
 	ext       encExt
 	rcs       rcState
 }
@@ -308,6 +319,7 @@ func (fe *frameEnc[P]) setupFrame(fp *frameParams) {
 	if fp.frameIsIntra && fe.spIntra != nil {
 		fe.sp = fe.spIntra
 	}
+	fe.setupAQ(fp)
 	fe.qIdx = fp.baseQIdx
 	fe.lossless = fp.codedLossless
 	bdIdx := (fe.bitDepth - 8) >> 1
@@ -389,6 +401,7 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	t0 := time.Now()
 	fe.searchTiles(fp, &frameCDF)
 	fe.lambda = fe.frameLambda
+	fe.finishAQSearch()
 	t1 := time.Now()
 	fe.pickLoopFilter()
 	t2 := time.Now()
@@ -445,6 +458,9 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 			}
 			out = append(out, tileBuf...)
 		}
+	}
+	if fp.aq != nil {
+		fe.resetBlockQuant()
 	}
 	fe.updateRefs(fp, &frameCDF)
 	return out, nil

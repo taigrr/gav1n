@@ -30,6 +30,18 @@ const (
 	TuneSSIM
 )
 
+// AQMode selects adaptive quantization.
+type AQMode int
+
+// Adaptive quantization modes (libaom aq-mode / deltaq-mode equivalents).
+const (
+	AQNone       AQMode = iota
+	AQVariance          // segments by block variance (aq-mode=1)
+	AQComplexity        // low-complexity superblock boost on anchors (aq-mode=2)
+	AQCyclic            // cyclic refresh, intended for CBR (aq-mode=3)
+	AQDeltaQ            // TPL-driven per-superblock delta q (deltaq-mode=1)
+)
+
 // EncoderOptions configures an Encoder.
 type EncoderOptions struct {
 	Width, Height int
@@ -55,6 +67,13 @@ type EncoderOptions struct {
 	// Tune selects the metric the encoder optimizes: TunePSNR (default) or
 	// TuneSSIM, which shifts bits from textured to flat regions.
 	Tune Tune
+	// AQMode selects adaptive quantization (default AQNone).
+	AQMode AQMode
+	// DeltaLF adds per-superblock loop filter deltas to delta q coding
+	// (0 off, 1 one delta, 2 per plane/direction).
+	DeltaLF int
+	// QuantMatrix enables quantizer matrices.
+	QuantMatrix bool
 	// DenoiseLevel (0..50) denoises the input before coding (25 removes
 	// the estimated noise). FilmGrain estimates the input noise and signals
 	// film grain so that decoders resynthesise it; FilmGrainTable instead
@@ -166,6 +185,9 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if o.Tune != TunePSNR && o.Tune != TuneSSIM {
 		return nil, fmt.Errorf("%w: tune %d", encoder.ErrConfig, o.Tune)
 	}
+	if o.AQMode < AQNone || o.AQMode > AQDeltaQ || o.DeltaLF < 0 || o.DeltaLF > 2 {
+		return nil, fmt.Errorf("%w: aq mode %d delta lf %d", encoder.ErrConfig, o.AQMode, o.DeltaLF)
+	}
 	var rc int
 	switch o.RateControl {
 	case RateCQP:
@@ -201,6 +223,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		Threads: o.Threads,
 		GopSize: gop,
 		Tune:    int(o.Tune),
+		AQMode:  int(o.AQMode), DeltaLF: o.DeltaLF, QM: o.QuantMatrix,
 		ToolConfig: encoder.ToolConfig{
 			DenoiseLevel: o.DenoiseLevel, FilmGrain: o.FilmGrain, FilmGrainTable: o.FilmGrainTable,
 			ErrorResilient: o.ErrorResilient, SwitchFrameInterval: o.SwitchFrameInterval, ShortRefs: o.ShortRefs,
