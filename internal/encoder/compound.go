@@ -194,18 +194,6 @@ func (fe *frameEnc[P]) compoundBlend(dst []P, stride, plane, w, h int, cand *miI
 	}
 }
 
-// appendCompPasses adds the compound type (1) and inter-intra (2) search
-// passes after the main candidate pass.
-func appendCompPasses[T any](passes []T, comp, ii bool, mk func(int) T) []T {
-	if comp {
-		passes = append(passes, mk(1))
-	}
-	if ii {
-		passes = append(passes, mk(2))
-	}
-	return passes
-}
-
 func (fe *frameEnc[P]) compTypesOn() bool {
 	return fe.sp.compound && fe.sp.compTypes && fe.fp.referenceSel && (fe.seq.masked || fe.seq.jntComp)
 }
@@ -335,7 +323,7 @@ func (fe *frameEnc[P]) searchCompoundType(g *blockGeom, cd *interCand, filter in
 
 // testForceComp, when set (tests only), overrides the compound /
 // inter-intra decision of every evaluated inter candidate.
-var testForceComp func(blk *blockInfo)
+var testForceComp func(blk blockInfo) compInfo
 
 var (
 	wedge32Once sync.Once

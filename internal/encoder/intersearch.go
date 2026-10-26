@@ -345,8 +345,14 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		motion int // motion mode trial of the winner (OBMC, LOCALWARP)
 	}
 	cands = fe.addCompVariants(&g, cands, s0, &n)
-	passes := []passSpec{{filter: fe.fp.interpFilterOr()}}
-	passes = appendCompPasses(passes, fe.compTypesOn() && !fe.sp.compPerCand, fe.interIntraOn(), func(k int) passSpec { return passSpec{comp: k, filter: fe.fp.interpFilterOr()} })
+	var passBuf [8]passSpec
+	passes := append(passBuf[:0], passSpec{filter: fe.fp.interpFilterOr()})
+	if fe.compTypesOn() && !fe.sp.compPerCand {
+		passes = append(passes, passSpec{comp: 1, filter: fe.fp.interpFilterOr()})
+	}
+	if fe.interIntraOn() {
+		passes = append(passes, passSpec{comp: 2, filter: fe.fp.interpFilterOr()})
+	}
 	fe.cs.resetTrack()
 	if fe.sp.lateTxType {
 		passes = append(passes, passSpec{late: true, filter: -1})
@@ -420,7 +426,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				blk.cmp = cd.cmp
 			}
 			if testForceComp != nil {
-				testForceComp(&blk)
+				blk.cmp = testForceComp(blk)
 			}
 			if !fe.setupMotionMode(&g, &blk, ps.motion) {
 				continue

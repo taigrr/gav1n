@@ -23,7 +23,7 @@ func TestCompoundTypes(t *testing.T) {
 	}
 }
 
-func forceCompHook(blk *blockInfo) {
+func forceCompHook(blk blockInfo) compInfo {
 	h := uint(blk.miRow*7 + blk.miCol*13 + blk.miRow/2 + blk.miCol/4)
 	switch {
 	case blk.refFrame[1] > 0:
@@ -40,6 +40,7 @@ func forceCompHook(blk *blockInfo) {
 	case interIntraAllowed(blk.miSize) && h%3 != 0:
 		blk.cmp = compInfo{ii: true, iiMode: uint8(h / 3 % 4), iiWedge: h%5 < 2, wedgeIndex: uint8(h / 5 % 16)}
 	}
+	return blk.cmp
 }
 
 func TestCompoundTypesForced(t *testing.T) {
