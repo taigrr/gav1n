@@ -47,6 +47,7 @@ type Config struct {
 	Primaries, Transfer, Matrix int
 	ChromaSamplePosition        int
 	ToolConfig
+	RCConfig
 }
 
 // Rate control modes.
@@ -91,6 +92,7 @@ type Encoder struct {
 	dpbRefs   [8]any
 	cores     []frameCore
 	ext       encExt
+	rcs       rcState
 }
 
 type frameCore interface {
@@ -186,8 +188,8 @@ func New(cfg Config) (*Encoder, error) {
 	if err := e.setupTools(); err != nil {
 		return nil, err
 	}
-	if cfg.RateControl != RCCQP || os.Getenv("GAV1N_RC") != "" {
-		e.rc = newRateControl(&e.cfg)
+	if err := e.setupRC(); err != nil {
+		return nil, err
 	}
 	if cfg.BitDepth == 8 {
 		e.core = newCore[uint8](e)

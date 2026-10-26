@@ -6,111 +6,122 @@ import (
 	"testing"
 )
 
+// rcSim models coded size as bits ~ k * cplx / qstep^1.3.
 type rcSim struct {
 	rng    *rand.Rand
 	pixels float64
 }
 
-func (s *rcSim) bytes(kind rcFrameKind, q int, cplx float64) int {
+func (s *rcSim) bytes(f rcFrame, q int) int {
 	k := 0.35
-	switch kind {
+	switch f.kind {
 	case rcKey:
-		k = 2.2
+		k = 2.5
 	case rcAltref, rcGolden:
-		k = 0.8
+		k = 0.9
 	case rcLeaf:
-		k = 0.25
+		k = 0.2
 	}
-	noise := 1 + 0.15*s.rng.NormFloat64()
-	if noise < 0.3 {
-		noise = 0.3
-	}
-	b := k * s.pixels * cplx * noise * 6 / qstepOf(q)
-	return max(int(b), 1)
+	noise := math.Max(0.3, 1+0.15*s.rng.NormFloat64())
+	step := 4 * math.Exp(float64(q)*math.Log(457.0)/255.0)
+	b := k * s.pixels * f.cplx / 40 * noise * 30 / math.Pow(step, 1.3)
+	return max(int(b/8), 1)
 }
 
-func rcGOP(i, keyInt int) (rcFrameKind, int) {
-	if i%keyInt == 0 {
-		return rcKey, 0
-	}
-	switch i % 4 {
-	case 0:
-		return rcAltref, 0
-	case 2:
-		return rcInter, 2
-	default:
-		return rcLeaf, 3
-	}
-}
-
-func runRC(t *testing.T, mode int, n int) (*rateControl, float64, float64, float64) {
-	cfg := &Config{Width: 640, Height: 360, RateControl: mode, BitrateKbps: 800,
-		FPSNum: 30, FPSDen: 1, KeyInt: 120, QIndex: 100}
+func runRCSim(t *testing.T, mode, n, gop int) (*rateControl, float64) {
+	cfg := &Config{Width: 640, Height: 360, BitDepth: 8, RateControl: mode, BitrateKbps: 800,
+		FPSNum: 30, FPSDen: 1, KeyInt: 120, QIndex: 100, GopSize: gop}
 	rc := newRateControl(cfg)
 	sim := &rcSim{rng: rand.New(rand.NewSource(1)), pixels: 640 * 360}
 	var total float64
-	minBuf, maxBuf := math.Inf(1), math.Inf(-1)
-	for i := 0; i < n; i++ {
-		kind, layer := rcGOP(i, cfg.KeyInt)
-		cplx := 1 + 0.3*math.Sin(float64(i)/20)
-		q := rc.frameQ(kind, layer, cplx)
-		if q < 0 || q > 255 {
-			t.Fatalf("q out of range %d", q)
-		}
-		b := sim.bytes(kind, q, cplx)
-		rc.update(kind, q, b, true)
-		total += float64(b * 8)
-		if i > 30 {
-			minBuf = math.Min(minBuf, rc.buffer)
-			maxBuf = math.Max(maxBuf, rc.buffer)
-		}
-	}
-	return rc, total / float64(n) / rc.frameBits, minBuf, maxBuf
-}
-
-func TestRateControlVBRConverges(t *testing.T) {
-	_, ratio, _, _ := runRC(t, RCVBR, 300)
-	if math.Abs(ratio-1) > 0.05 {
-		t.Fatalf("VBR rate ratio %.3f", ratio)
-	}
-}
-
-func TestRateControlCBRBuffer(t *testing.T) {
-	rc, ratio, lo, hi := runRC(t, RCCBR, 300)
-	if math.Abs(ratio-1) > 0.05 {
-		t.Fatalf("CBR rate ratio %.3f", ratio)
-	}
-	if lo < -rc.bufSize*0.5 || hi > rc.bufSize {
-		t.Fatalf("CBR buffer out of bounds [%.0f, %.0f] size %.0f", lo, hi, rc.bufSize)
-	}
-}
-
-func TestRateControlCQPStable(t *testing.T) {
-	rc := newRateControl(&Config{Width: 64, Height: 64, RateControl: RCCQP, QIndex: 120})
-	key := rc.frameQ(rcKey, 0, 0)
-	alt := rc.frameQ(rcAltref, 0, 0)
-	l1 := rc.frameQ(rcInter, 1, 0)
-	l3 := rc.frameQ(rcLeaf, 3, 0)
-	if !(key < alt && alt < l1 && l1 <= 120 && l3 > l1) {
-		t.Fatalf("offsets key=%d alt=%d l1=%d l3=%d", key, alt, l1, l3)
-	}
-	for i := 0; i < 10; i++ {
-		rc.update(rcKey, key, 1000*i, true)
-		if rc.frameQ(rcKey, 0, 0) != key || rc.frameQ(rcLeaf, 3, 0) != l3 {
-			t.Fatal("CQP not stable")
-		}
-	}
-	if newRateControl(&Config{Width: 8, Height: 8, QIndex: 0}).frameQ(rcLeaf, 4, 0) != 0 {
-		t.Fatal("lossless base must stay 0")
-	}
-	for _, b := range []int{1, 255} {
-		r := newRateControl(&Config{Width: 8, Height: 8, RateControl: RCCRF, QIndex: b})
-		for k := rcKey; k < rcNumKinds; k++ {
-			for l := 0; l <= 4; l++ {
-				if q := r.frameQ(k, l, 2); q < 1 || q > 255 {
-					t.Fatalf("q %d", q)
-				}
+	for d := 0; d < n; {
+		cplx := 40 * (1 + 0.5*math.Sin(float64(d)/15))
+		var fs []rcFrame
+		var shown []int
+		var ext []rcFrame
+		if gop <= 1 {
+			kind := rcInter
+			if d%cfg.KeyInt == 0 {
+				kind = rcKey
+			}
+			fs = []rcFrame{{kind: kind, layer: 1, disp: d, cplx: cplx, lowDelay: true}}
+			shown = []int{d}
+			ext = rc.lowDelayExt(d)
+		} else {
+			if d%cfg.KeyInt == 0 {
+				fs = append(fs, rcFrame{kind: rcKey, disp: d, cplx: cplx})
+			}
+			fs = append(fs, rcFrame{kind: rcAltref, layer: 0, disp: d + gop - 1, cplx: cplx})
+			for i := 0; i < gop-1; i++ {
+				fs = append(fs, rcFrame{kind: rcLeaf, layer: 3, disp: d + i, cplx: cplx})
+			}
+			for i := 0; i < gop; i++ {
+				shown = append(shown, d+i)
 			}
 		}
+		rc.beginGroup(fs, shown, ext)
+		for i := range fs {
+			q := rc.nextQ()
+			if q < 1 || q > 255 {
+				t.Fatalf("q %d", q)
+			}
+			b := sim.bytes(fs[i], q)
+			for a := 0; ; a++ {
+				nq, again := rc.observe(b, a)
+				if !again {
+					break
+				}
+				b = sim.bytes(fs[i], nq)
+			}
+			rc.finish(b, fs[i].kind != rcAltref)
+			total += float64(b * 8)
+		}
+		if gop > 1 {
+			rc.showExisting(2)
+			total += 16
+		}
+		d += len(shown)
+	}
+	return rc, total / float64(n) / rc.avgBits
+}
+
+func TestRateControlSim(t *testing.T) {
+	for _, c := range []struct {
+		mode, n, gop int
+	}{{RCVBR, 300, 1}, {RCVBR, 304, 16}, {RCCBR, 300, 1}, {RCVBR, 32, 16}} {
+		rc, ratio := runRCSim(t, c.mode, c.n, c.gop)
+		if math.Abs(ratio-1) > 0.05 {
+			t.Errorf("mode %d gop %d n %d: rate ratio %.3f", c.mode, c.gop, c.n, ratio)
+		}
+		if c.mode == RCCBR && (rc.bufLevel < 0 || rc.bufLevel > rc.bufSize) {
+			t.Errorf("CBR buffer %.0f out of [0,%.0f]", rc.bufLevel, rc.bufSize)
+		}
+	}
+}
+
+func TestRateControlQBounds(t *testing.T) {
+	cfg := &Config{Width: 64, Height: 64, BitDepth: 8, RateControl: RCCRF, BitrateKbps: 1, QIndex: 120,
+		RCConfig: RCConfig{MaxQIndex: 200}}
+	rc := newRateControl(cfg)
+	f := []rcFrame{{kind: rcInter, layer: 1, lowDelay: true}}
+	rc.beginGroup(f, []int{0}, nil)
+	if q := rc.nextQ(); q < 120 || q > 200 {
+		t.Fatalf("CRF/max-q bounds violated: %d", q)
+	}
+	rc = newRateControl(&Config{Width: 64, Height: 64, BitDepth: 8, RateControl: RCCRF, QIndex: 120})
+	rc.beginGroup(f, []int{0}, nil)
+	if q := rc.nextQ(); q != 120 {
+		t.Fatalf("CRF without bitrate must be constant q: %d", q)
+	}
+}
+
+func TestFirstPassStatsRoundTrip(t *testing.T) {
+	st := []fpStats{{intraErr: 1, codedErr: 2, pcntInter: 0.5}, {mvr: 3}}
+	got, err := unmarshalStats(marshalStats(st))
+	if err != nil || len(got) != 2 || got[0] != st[0] || got[1] != st[1] {
+		t.Fatalf("round trip %v %v", got, err)
+	}
+	if _, err := unmarshalStats([]byte("junk")); err == nil {
+		t.Fatal("expected error")
 	}
 }

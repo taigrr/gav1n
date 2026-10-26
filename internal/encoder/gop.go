@@ -71,6 +71,9 @@ func (e *Encoder) isKeyDisp(d int) bool {
 	if d == 0 {
 		return true
 	}
+	if e.rcs.cut == d {
+		return true
+	}
 	return e.cfg.KeyInt > 0 && (d-e.gop.lastKey) >= e.cfg.KeyInt
 }
 
@@ -84,6 +87,14 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 		return nil, err
 	}
 	pic = e.preprocess(pic, d, pts)
+	e.rcArrive(pic, d)
+	if e.rcs.pass1 {
+		return nil, nil
+	}
+	if e.rc != nil && e.gopSize() <= 1 && !e.isKeyDisp(d) && e.rc.shouldDrop() {
+		e.rc.dropped()
+		return nil, nil
+	}
 	var out []Packet
 	if e.isKeyDisp(d) {
 		// close the pending GOP before the key frame
@@ -93,7 +104,7 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 		}
 		out = append(out, p...)
 		g.lastKey = d
-		if e.gopSize() > 1 && e.cfg.QIndex > 0 && e.rc == nil && os.Getenv("GAV1N_NOKEYTPL") == "" {
+		if e.gopSize() > 1 && e.cfg.QIndex > 0 && os.Getenv("GAV1N_NOKEYTPL") == "" {
 			// delay the key frame so that TPL can size its quality
 			g.pendingKey = &queuedPic{pic: copyPicture(pic), pts: pts, disp: d}
 			return out, nil
@@ -121,7 +132,12 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 }
 
 // Flush drains delayed packets.
-func (e *Encoder) Flush() ([]Packet, error) { return e.flushQueue() }
+func (e *Encoder) Flush() ([]Packet, error) {
+	if e.rcs.pass1 {
+		return nil, nil
+	}
+	return e.flushQueue()
+}
 
 // EncodeFrame encodes pic as the next frame in low-delay order and returns
 // its temporal unit (convenience wrapper used by tests).
@@ -213,6 +229,11 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	if len(q) > 1 && g.prevSrc != nil && e.cfg.QIndex > 0 {
 		keyDelta = e.applyTPL(sc, plan, q, pics, key != nil)
 	}
+	if e.rc != nil {
+		e.applyTF(sc, plan, pics)
+		stageTimes[4] += time.Since(tt)
+		return e.codeGroupRC(out, key, keyDelta, plan, q, pics)
+	}
 	if key != nil {
 		e.qDelta, e.keyTPL = keyDelta, e.tplActive
 		pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
@@ -222,24 +243,7 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 		}
 		out = append(out, pk)
 	}
-	if len(q) > 1 && e.tfStrength() > 0 {
-		// temporal filtering of hidden (altref) sources using neighbours
-		n := len(q)
-		k := e.tfFrames()
-		orig := append([]*Picture(nil), pics...)
-		for _, st := range plan {
-			if !st.hidden || st.layer > e.tfMaxLayer() {
-				continue
-			}
-			lo := max(0, st.idx-k)
-			hi := min(n, st.idx+k+1)
-			frames := orig[lo:hi]
-			if f := temporalFilter(sc, frames, st.idx-lo, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
-				e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.cfg.QIndex, e.cfg.Speed); f != nil {
-				pics[st.idx] = f
-			}
-		}
-	}
+	e.applyTF(sc, plan, pics)
 	stageTimes[4] += time.Since(tt)
 	jobs := make([]*frameJob, 0, len(plan))
 	for _, st := range plan {
@@ -254,6 +258,32 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 			jobs = append(jobs, e.planFrame(pics[st.idx], it.pts, it.disp, false, true, st.layer))
 		}
 	}
+	return e.finishJobs(out, jobs, q)
+}
+
+// applyTF temporally filters hidden (altref) sources using neighbours.
+func (e *Encoder) applyTF(sc *srcCache, plan []planStep, pics []*Picture) {
+	if len(pics) > 1 && e.tfStrength() > 0 {
+		n := len(pics)
+		k := e.tfFrames()
+		orig := append([]*Picture(nil), pics...)
+		for _, st := range plan {
+			if !st.hidden || st.layer > e.tfMaxLayer() {
+				continue
+			}
+			lo := max(0, st.idx-k)
+			hi := min(n, st.idx+k+1)
+			frames := orig[lo:hi]
+			if f := temporalFilter(sc, frames, st.idx-lo, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
+				e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.baseQ(), e.cfg.Speed); f != nil {
+				pics[st.idx] = f
+			}
+		}
+	}
+}
+
+func (e *Encoder) finishJobs(out []Packet, jobs []*frameJob, q []queuedPic) ([]Packet, error) {
+	g := &e.gop
 	e.runJobs(jobs)
 	for _, j := range jobs {
 		pk, err := e.assembleJob(j)
@@ -335,7 +365,7 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 		steps = append(steps, si)
 		coded = append(coded, d)
 	}
-	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.cfg.QIndex, e.cfg.Speed)
+	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.baseQ(), e.cfg.Speed)
 	e.tplActive = true
 	keyDelta := 0
 	for i, si := range steps {
@@ -532,6 +562,15 @@ type frameJob struct {
 }
 
 func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
+	if e.rc != nil {
+		f := e.rcFrameFor(key, show, layer, d, 0, false)
+		var ext []rcFrame
+		if e.gopSize() <= 1 {
+			ext = e.rc.lowDelayExt(d)
+		}
+		e.rc.beginGroup([]rcFrame{f}, []int{d}, ext)
+		return e.codeJobRC(pic, pts, d, key, show, layer)
+	}
 	j := e.planFrame(pic, pts, d, key, show, layer)
 	e.runJob(e.core, j)
 	return e.assembleJob(j)
@@ -544,31 +583,16 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	fp := e.baseFrameParams(d)
 	fp.showFrame = show
 	fp.allowSC = e.decideScreen(pic, key)
-	kind := rcInter
-	switch {
-	case key:
-		kind = rcKey
-	case !show && layer == 0:
-		kind = rcAltref
-	case show && e.gopSize() > 1 && layer >= 2:
-		kind = rcLeaf
-	}
-	golden := !key && e.gopSize() <= 1 && (d-g.lastKey)%16 == 0
-	if e.gopSize() <= 1 && !key {
-		layer = 1
-		if golden {
-			kind = rcGolden
-		}
-	}
+	kind, layer, golden := e.classify(key, show, layer, d)
 	if e.rc != nil {
-		fp.baseQIdx = e.rc.frameQ(kind, layer, 0)
+		fp.baseQIdx = e.rc.nextQ()
 	} else {
 		fp.baseQIdx = e.layerQ(key, layer)
 	}
 	if golden && e.rc == nil && fp.baseQIdx > 0 {
 		fp.baseQIdx = max(fp.baseQIdx-fp.baseQIdx*goldenQPercent/100, 1)
 	}
-	if fp.baseQIdx > 0 && key && e.keyTPL {
+	if fp.baseQIdx > 0 && key && e.keyTPL && e.rc == nil {
 		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
 	}
 	if fp.baseQIdx > 0 && e.tplActive && !key && e.rc == nil {
@@ -660,7 +684,7 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 	}
 	payload := j.payload
 	if e.rc != nil {
-		e.rc.update(j.kind, j.fp.baseQIdx, len(payload), j.show)
+		e.rc.finish(len(payload), j.show)
 	}
 	if os.Getenv("GAV1N_FRAMEDBG") != "" {
 		fmt.Fprintf(os.Stderr, "frame disp %d layer %d show %v q %d bytes %d lf %v cdef %d %d %v %v refs %v\n", j.d, j.layer, j.show, j.fp.baseQIdx, len(payload), j.fp.lfLevel, j.fp.cdefDamping, j.fp.cdefBits, j.fp.cdefY, j.fp.cdefUV, j.fp.refFrameIdx)

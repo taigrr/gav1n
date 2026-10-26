@@ -57,6 +57,17 @@ func main() {
 	noIntraBC := flag.Bool("disable-intrabc", false, "disable intra block copy")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	tune := flag.String("tune", "psnr", "distortion metric to optimize: psnr, ssim")
+	passes := flag.Int("passes", 1, "number of passes (1 or 2)")
+	pass := flag.Int("pass", 0, "run only this pass of a 2-pass encode (1 or 2, with --fpf)")
+	fpf := flag.String("fpf", "", "first-pass stats file")
+	minQ := flag.Int("min-q", 0, "minimum quantizer 0..63")
+	maxQ := flag.Int("max-q", 0, "maximum quantizer 0..63 (0 = 63)")
+	bufInit := flag.Int("buf-initial-sz", 0, "CBR initial buffer size in ms (0 = 4000)")
+	bufOpt := flag.Int("buf-optimal-sz", 0, "CBR optimal buffer size in ms (0 = 5000)")
+	bufSz := flag.Int("buf-sz", 0, "CBR buffer size in ms (0 = 6000)")
+	under := flag.Int("undershoot-pct", 0, "CBR undershoot percent (0 = 50)")
+	over := flag.Int("overshoot-pct", 0, "CBR overshoot percent (0 = 50)")
+	drop := flag.Int("drop-frame", 0, "CBR frame drop threshold percent (0 = off)")
 	flag.Parse()
 	if *cpuprofile != "" {
 		pf, err := os.Create(*cpuprofile)
@@ -148,6 +159,33 @@ func main() {
 	}
 	opts.Color.FullRange = h.ColorRange == "FULL"
 
+	opts.MinQuantizer, opts.MaxQuantizer = *minQ, *maxQ
+	opts.BufferInitialMs, opts.BufferOptimalMs, opts.BufferSizeMs = *bufInit, *bufOpt, *bufSz
+	opts.UndershootPct, opts.OvershootPct, opts.DropFrameThresh = *under, *over, *drop
+	if *passes == 2 || *pass != 0 {
+		if *pass == 2 {
+			b, err := os.ReadFile(*fpf)
+			if err != nil {
+				log.Fatal(err)
+			}
+			opts.FirstPassStats = b
+		} else {
+			t0 := time.Now()
+			opts.FirstPassStats = runFirstPass(*in, opts, *limit)
+			if !*quiet {
+				fmt.Fprintf(os.Stderr, "first pass: %.2fs\n", time.Since(t0).Seconds())
+			}
+			if *fpf != "" {
+				if err := os.WriteFile(*fpf, opts.FirstPassStats, 0o644); err != nil {
+					log.Fatal(err)
+				}
+			}
+			if *pass == 1 {
+				return
+			}
+		}
+		opts.Pass = 2
+	}
 	enc, err := gav1n.NewEncoder(opts)
 	if err != nil {
 		log.Fatal(err)

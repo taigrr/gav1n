@@ -82,6 +82,22 @@ type EncoderOptions struct {
 	// 0 selects the default (16). LowDelay disables frame reordering.
 	GopSize  int
 	LowDelay bool
+	// MinQuantizer/MaxQuantizer bound the quantizer, 0..63 as in aomenc
+	// --min-q/--max-q (MaxQuantizer 0 = 63).
+	MinQuantizer, MaxQuantizer int
+	// CBR buffer model in milliseconds (0 = aomenc defaults 4000/5000/6000).
+	BufferInitialMs, BufferOptimalMs, BufferSizeMs int
+	// UndershootPct/OvershootPct bound CBR target adjustments (0 = 50).
+	UndershootPct, OvershootPct int
+	// DropFrameThresh lets low-delay CBR drop frames while the buffer is
+	// below this percentage of its optimal level (0 = never drop).
+	DropFrameThresh int
+	// Pass selects two-pass encoding: 0 encodes in a single pass, 1 only
+	// collects first-pass statistics (Encode returns no packets; read them
+	// with Encoder.FirstPassStats after Flush), 2 encodes using
+	// FirstPassStats from a pass-1 run over the same input.
+	Pass           int
+	FirstPassStats []byte
 }
 
 // Packet is one coded temporal unit.
@@ -136,6 +152,13 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	}
 	if o.Format < Chroma420 || o.Format > Chroma400 {
 		return nil, fmt.Errorf("%w: format %d", ErrUnsupported, o.Format)
+	}
+	if o.MinQuantizer < 0 || o.MaxQuantizer < 0 || o.MinQuantizer > 63 || o.MaxQuantizer > 63 ||
+		(o.MaxQuantizer > 0 && o.MinQuantizer > o.MaxQuantizer) {
+		return nil, fmt.Errorf("%w: quantizer bounds %d..%d", encoder.ErrConfig, o.MinQuantizer, o.MaxQuantizer)
+	}
+	if o.Pass < 0 || o.Pass > 2 || (o.Pass == 2 && len(o.FirstPassStats) == 0) {
+		return nil, fmt.Errorf("%w: pass %d", encoder.ErrConfig, o.Pass)
 	}
 	if (o.RateControl == RateVBR || o.RateControl == RateCBR) && o.BitrateKbps <= 0 {
 		return nil, fmt.Errorf("%w: bitrate required for VBR/CBR", encoder.ErrConfig)
@@ -192,6 +215,15 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	}
 	if o.StillPicture || o.ReducedStillHeader || o.SwitchFrameInterval > 0 {
 		cfg.GopSize = 1
+	}
+	cfg.RCConfig = encoder.RCConfig{
+		MinQIndex: QualityToQIndex(o.MinQuantizer), BufInitialMs: o.BufferInitialMs,
+		BufOptimalMs: o.BufferOptimalMs, BufSizeMs: o.BufferSizeMs,
+		UndershootPct: o.UndershootPct, OvershootPct: o.OvershootPct,
+		DropFrameThresh: o.DropFrameThresh, Pass: o.Pass, Stats: o.FirstPassStats,
+	}
+	if o.MaxQuantizer > 0 {
+		cfg.MaxQIndex = QualityToQIndex(o.MaxQuantizer)
 	}
 	enc, err := encoder.New(cfg)
 	if err != nil {
@@ -285,3 +317,7 @@ func convertPackets(in []encoder.Packet) []Packet {
 	}
 	return out
 }
+
+// FirstPassStats returns the first-pass statistics of a Pass 1 encoder
+// (complete after Flush).
+func (e *Encoder) FirstPassStats() []byte { return e.enc.FirstPassStats() }
