@@ -68,7 +68,12 @@ type frameEnc[P pixel.Pixel] struct {
 	qIdx     int
 	dcQ, acQ [3]int
 	lambda   int64
-	lossless bool
+	// frameLambda is the frame-level lambda; lambda may be rescaled per
+	// block by the tuning mode.
+	frameLambda int64
+	tune        int
+	ssim        ssimMap
+	lossless    bool
 
 	// cdef index per 64x64 (-1 = none signalled)
 	cdefIdx    []int8

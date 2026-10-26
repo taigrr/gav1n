@@ -39,6 +39,8 @@ type Config struct {
 	// GopSize is the mini-GOP length for hierarchical (altref) coding;
 	// 0 or 1 selects low-delay coding.
 	GopSize int
+	// Tune selects the distortion metric (TunePSNR, TuneSSIM).
+	Tune int
 	// KeepRecon records the reconstruction of every shown frame (tests).
 	KeepRecon                   bool
 	ColorDescribed              bool
@@ -220,6 +222,7 @@ func newCore[P pixel.Pixel](e *Encoder) *frameEnc[P] {
 	}
 	fe.sp = fe.spInter
 	fe.threads = cfg.Threads
+	fe.tune = cfg.Tune
 	aw := alignUp(fe.miCols*4, 128)
 	ah := alignUp(fe.miRows*4, 128)
 	for p := 0; p < fe.numPlanes; p++ {
@@ -303,6 +306,12 @@ func (fe *frameEnc[P]) setupFrame(fp *frameParams) {
 	if fp.lambdaPct > 0 {
 		fe.lambda = max(fe.lambda*int64(fp.lambdaPct)/100, 1)
 	}
+	fe.frameLambda = fe.lambda
+	if fe.tune == TuneSSIM && !fe.lossless {
+		buildSSIMMap(&fe.ssim, &fe.src[0], fe.miRows, fe.miCols, fe.bitDepth)
+	} else {
+		fe.ssim.factor = nil
+	}
 	fe.cfg = frameCfg{
 		txModeSelect:   fp.txModeSelect && !fp.codedLossless,
 		enableFilterIn: fe.seq.filterIntra,
@@ -364,6 +373,7 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	// search
 	t0 := time.Now()
 	fe.searchTiles(fp, &frameCDF)
+	fe.lambda = fe.frameLambda
 	t1 := time.Now()
 	fe.pickLoopFilter()
 	t2 := time.Now()

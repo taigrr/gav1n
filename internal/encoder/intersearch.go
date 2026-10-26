@@ -10,6 +10,7 @@ import (
 // searchBlock chooses between inter and intra coding of a block in inter
 // frames (intra frames only use intra).
 func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
+	fe.setBlockLambda(r, c, bsize)
 	if fe.fp.frameIsIntra {
 		return fe.searchIntraBlock(r, c, bsize, depth)
 	}

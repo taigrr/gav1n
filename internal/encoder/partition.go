@@ -32,6 +32,7 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 			return
 		}
 		entry.restore(fe)
+		fe.setBlockLambda(r, c, bsize)
 		cnt := fe.countSink()
 		writePartition(&cnt, &fe.cdf, bsize, ctx, hasRows, hasCols, p)
 		j := fe.rd(cnt.cost, 0)

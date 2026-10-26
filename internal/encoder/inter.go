@@ -194,7 +194,7 @@ func (fe *frameEnc[P]) motionSearch(g *blockGeom, refFrame int, st *mvStack) mv 
 	if st.numMvFound == 0 {
 		pred = st.globalMvs[0]
 	}
-	lamSad := math.Sqrt(float64(fe.lambda) / 16)
+	lamSad := math.Sqrt(float64(fe.frameLambda) / 16)
 	rateCost := func(m mv) int64 {
 		return int64(lamSad * float64(fe.mvRate(m, pred)) / costOne)
 	}
@@ -267,7 +267,7 @@ func (fe *frameEnc[P]) subpelRefine(g *blockGeom, refFrame int, st *mvStack, bes
 	if st.numMvFound == 0 {
 		pred = st.globalMvs[0]
 	}
-	lamSad := math.Sqrt(float64(fe.lambda) / 16)
+	lamSad := math.Sqrt(float64(fe.frameLambda) / 16)
 	rateCost := func(m mv) int64 {
 		return int64(lamSad * float64(fe.mvRate(m, pred)) / costOne)
 	}

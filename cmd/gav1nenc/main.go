@@ -47,6 +47,7 @@ func main() {
 	cpuprofile := flag.String("cpuprofile", "", "write CPU profile to file")
 	gopSize := flag.Int("gop", 16, "hierarchical mini-GOP size (altref distance)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
+	tune := flag.String("tune", "psnr", "distortion metric to optimize: psnr, ssim")
 	flag.Parse()
 	if *cpuprofile != "" {
 		pf, err := os.Create(*cpuprofile)
@@ -74,6 +75,14 @@ func main() {
 	}
 	if *speed == 0 {
 		opts.Speed = 1
+	}
+	switch *tune {
+	case "psnr":
+		opts.Tune = gav1n.TunePSNR
+	case "ssim":
+		opts.Tune = gav1n.TuneSSIM
+	default:
+		log.Fatalf("unknown --tune %q", *tune)
 	}
 	switch *endUsage {
 	case "q":

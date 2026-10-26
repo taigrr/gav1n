@@ -108,3 +108,17 @@ state, CDFs, or DSP kernels.
   (`waitRef` in recon.go). Superres frames use the whole-frame fallback.
   Parsing must never depend on reconstructed pixels.
 - Symbol tracing requires `-tags gav1ntrace` (entropy.Trace is compiled out otherwise).
+
+## Encoder goals
+
+- Full spec coverage: every coding tool the bitstream allows must be
+  searchable by the encoder (LR, warped/global motion, OBMC, all compound
+  types, inter-intra, segmentation/delta-q/delta-lf, film grain, superres,
+  intra block copy, quantizer matrices, switch frames), plus `Tune`
+  (PSNR, SSIM via per-block lambda scaling in `internal/encoder/tune.go`).
+- Order of work: make it correct (decodes bit-exact with our decoder and
+  aomdec, deterministic for any thread count), then make it fast. Target is
+  libaom-level speed and BD-rate at matching presets, GC aside, using
+  `simd/archsimd` wherever a kernel is hot.
+- Measuring SSIM tuning: BD-rate on SSIM dB from ffmpeg's `ssim` filter;
+  libaom `--tune=ssim` reference is about -4% on natural content.

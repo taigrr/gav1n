@@ -52,7 +52,9 @@ type EncoderOptions struct {
 	KeyframeInterval int
 	// Threads bounds worker goroutines (0 = GOMAXPROCS).
 	Threads int
-	Tune    Tune
+	// Tune selects the metric the encoder optimizes: TunePSNR (default) or
+	// TuneSSIM, which shifts bits from textured to flat regions.
+	Tune Tune
 	// FrameRateNum/FrameRateDen give the frame rate (default 30/1).
 	FrameRateNum, FrameRateDen int
 	// Color is written into the sequence header when any field is non-zero.
@@ -119,6 +121,9 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if (o.RateControl == RateVBR || o.RateControl == RateCBR) && o.BitrateKbps <= 0 {
 		return nil, fmt.Errorf("%w: bitrate required for VBR/CBR", encoder.ErrConfig)
 	}
+	if o.Tune != TunePSNR && o.Tune != TuneSSIM {
+		return nil, fmt.Errorf("%w: tune %d", encoder.ErrConfig, o.Tune)
+	}
 	var rc int
 	switch o.RateControl {
 	case RateCQP:
@@ -153,6 +158,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
 		Threads:        o.Threads,
 		GopSize:        gop,
+		Tune:           int(o.Tune),
 		ColorDescribed: c.Primaries != 0 || c.Transfer != 0 || c.Matrix != 0,
 		Primaries:      c.Primaries, Transfer: c.Transfer, Matrix: c.Matrix,
 		ChromaSamplePosition: c.ChromaSamplePosition,
