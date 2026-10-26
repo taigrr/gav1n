@@ -56,9 +56,15 @@ func (fe *frameEnc[P]) searchRow(r, ri, nCols int, rowCDF []CDFContext, sync *ro
 		if sync != nil {
 			sync.wait(ri-1, min(j+2, nCols))
 		}
+		if fe.tokens != nil {
+			<-fe.tokens
+		}
 		fe.clearBlockDecoded(r, c)
 		fe.searchPartition(r, c, fe.sbSize, 0)
 		aw.writeSB(r, c)
+		if fe.tokens != nil {
+			fe.tokens <- struct{}{}
+		}
 		j++
 		if j == min(2, nCols) {
 			rowCDF[ri+1] = fe.cdf
@@ -272,3 +278,8 @@ func (fe *frameEnc[P]) searchTiles(fp *frameParams, frameCDF *CDFContext) {
 }
 
 func (fe *frameEnc[P]) setThreads(n int) { fe.threads = n }
+
+// setTokens shares a CPU token pool between concurrently encoded frames:
+// every SB search holds one token, so frames running together split the
+// machine dynamically (nil: unlimited).
+func (fe *frameEnc[P]) setTokens(t chan struct{}) { fe.tokens = t }

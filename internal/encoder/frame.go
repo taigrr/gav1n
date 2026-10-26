@@ -121,6 +121,7 @@ type frameEnc[P pixel.Pixel] struct {
 	tmpStacks     [32]mvStack
 	tmpStackN     int
 	rowRes        []tileResult // per SB row search results (row-MT)
+	tokens        chan struct{}
 	candBuf       []interCand
 	seenBuf       []interCand
 	threads       int

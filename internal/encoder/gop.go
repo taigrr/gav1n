@@ -839,11 +839,7 @@ func (e *Encoder) frameThreads() int {
 		fmt.Sscanf(v, "%d", &n)
 		return max(n, 1)
 	}
-	limit := 4
-	if e.cfg.Width*e.cfg.Height >= 1280*720 {
-		limit = 2
-	}
-	return min(max(th/4, 1), limit)
+	return min(max(th/2, 1), 4)
 }
 
 // runJobs encodes planned jobs, concurrently when frame threading is on.
@@ -868,8 +864,13 @@ func (e *Encoder) runJobs(jobs []*frameJob) {
 	if th <= 0 {
 		th = runtime.GOMAXPROCS(0)
 	}
+	tokens := make(chan struct{}, th)
+	for range th {
+		tokens <- struct{}{}
+	}
 	for _, c := range e.cores[:nf] {
-		c.setThreads(max(th/nf, 1))
+		c.setThreads(th)
+		c.setTokens(tokens)
 	}
 	free := make(chan frameCore, nf)
 	for _, c := range e.cores[:nf] {
@@ -887,6 +888,7 @@ func (e *Encoder) runJobs(jobs []*frameJob) {
 	}
 	for _, c := range e.cores[:nf] {
 		c.setThreads(th)
+		c.setTokens(nil)
 	}
 }
 

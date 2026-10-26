@@ -101,6 +101,7 @@ type frameCore interface {
 	refReconPlane(ref any, p int) []uint16
 	newRef() any
 	setThreads(n int)
+	setTokens(t chan struct{})
 }
 
 func (e *Encoder) newCoreSameType() frameCore {
