@@ -43,3 +43,5 @@ func residualU16(d []int16, ds int, s []uint16, ss int, p []uint16, ps, w, h int
 
 func sseInt16SIMD(a []int16, n int) int64     { return sseInt16Scalar(a, n) }
 func blockErrSIMD(c, dq []int32, n int) int64 { return blockErrScalar(c, dq, n) }
+
+func wedgeSSESIMD(r1, d, m []int32, n int) (int64, int64) { return wedgeSSEScalar(r1, d, m, n) }

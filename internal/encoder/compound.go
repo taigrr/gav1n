@@ -1,6 +1,9 @@
 package encoder
 
 import (
+	"sync"
+
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"github.com/taigrr/gav1n/internal/dsp/mc"
 	"github.com/taigrr/gav1n/internal/pixel"
 	"github.com/taigrr/gav1n/internal/spec"
@@ -315,20 +318,7 @@ func (fe *frameEnc[P]) searchCompoundType(g *blockGeom, cd *interCand, filter in
 		bestE := int64(1<<63 - 1)
 		bestIdx, bestSign := 0, 0
 		for idx := 0; idx < 16; idx++ {
-			m := mc.WedgeMask(g.miSize, 0, idx)
-			var e0, e1 int64
-			for i := 0; i < h; i++ {
-				for j := 0; j < w; j++ {
-					k := i*bw + j
-					mv := int64(m[k])
-					a := 64 * int64(ra[k])
-					d := int64(rdf[k])
-					v0 := a + mv*d
-					v1 := a + (64-mv)*d
-					e0 += v0 * v0
-					e1 += v1 * v1
-				}
-			}
+			e0, e1 := wedgeEnergy(g.miSize, idx, ra, rdf, w, h, bw)
 			if e0 < bestE {
 				bestE, bestIdx, bestSign = e0, idx, 0
 			}
@@ -346,3 +336,65 @@ func (fe *frameEnc[P]) searchCompoundType(g *blockGeom, cd *interCand, filter in
 // testForceComp, when set (tests only), overrides the compound /
 // inter-intra decision of every evaluated inter candidate.
 var testForceComp func(blk *blockInfo)
+
+var (
+	wedge32Once sync.Once
+	wedge32     [spec.BLOCK_SIZES][16][]int32
+)
+
+// wedgeMask32 returns the sign-0 wedge mask widened to int32.
+func wedgeMask32(bsize, idx int) []int32 {
+	wedge32Once.Do(func() {
+		for bs := range spec.BLOCK_SIZES {
+			if !wedgeOK(bs) {
+				continue
+			}
+			for i := range 16 {
+				m := mc.WedgeMask(bs, 0, i)
+				t := make([]int32, len(m))
+				for k, v := range m {
+					t[k] = int32(v)
+				}
+				wedge32[bs][i] = t
+			}
+		}
+	})
+	return wedge32[bsize][idx]
+}
+
+// wedgeEnergy returns the residual energies of wedge idx with sign 0 and
+// 1 over the visible w x h region (residuals have stride bw).
+func wedgeEnergy(bsize, idx int, r1, d []int32, w, h, bw int) (e0, e1 int64) {
+	m := wedgeMask32(bsize, idx)
+	if w == bw {
+		return encdsp.WedgeSSE(r1, d, m, w*h)
+	}
+	for i := 0; i < h; i++ {
+		a, b := encdsp.WedgeSSE(r1[i*bw:], d[i*bw:], m[i*bw:], w)
+		e0 += a
+		e1 += b
+	}
+	return
+}
+
+// addCompVariants appends, for every compound candidate, a copy carrying
+// the compound type chosen by the model search (the average variant stays
+// in the list so full RD decides between them).
+func (fe *frameEnc[P]) addCompVariants(g *blockGeom, cands []interCand, s0 *snapshot[P], n *interNbr) []interCand {
+	if !fe.sp.compPerCand || !fe.compTypesOn() {
+		return cands
+	}
+	s0.restore(fe)
+	nc := len(cands)
+	for i := 0; i < nc; i++ {
+		cd := cands[i]
+		if cd.refs[1] <= spec.INTRA_FRAME || !mvValid(cd.m[0]) || !mvValid(cd.m[1]) {
+			continue
+		}
+		if ci, ok := fe.searchCompoundType(g, &cd, fe.fp.interpFilterOr(), n); ok {
+			cd.cmp = ci
+			cands = append(cands, cd)
+		}
+	}
+	return cands
+}

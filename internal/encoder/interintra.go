@@ -129,15 +129,7 @@ func (fe *frameEnc[P]) searchInterIntra(g *blockGeom, cd *interCand, filter int)
 	bestE := int64(1<<63 - 1)
 	bestIdx := 0
 	for idx := 0; idx < 16; idx++ {
-		mk := mc.WedgeMask(g.miSize, 0, idx)
-		var e int64
-		for i := 0; i < h; i++ {
-			for j := 0; j < w; j++ {
-				k := i*bw + j
-				v := 64*int64(ra[k]) + int64(mk[k])*int64(rdf[k])
-				e += v * v
-			}
-		}
+		e, _ := wedgeEnergy(g.miSize, idx, ra, rdf, w, h, bw)
 		if e < bestE {
 			bestE, bestIdx = e, idx
 		}

@@ -441,3 +441,20 @@ func blockErrSIMD(c, dq []int32, n int) int64 {
 	}
 	return sumI64(acc) + blockErrScalar(c[i:], dq[i:], n-i)
 }
+
+func wedgeSSESIMD(r1, d, m []int32, n int) (int64, int64) {
+	var acc0, acc1 archsimd.Int64x2
+	c64 := archsimd.BroadcastInt32x4(64)
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		a := archsimd.LoadInt32x4(r1[i : i+4]).Mul(c64)
+		dv := archsimd.LoadInt32x4(d[i : i+4])
+		md := archsimd.LoadInt32x4(m[i : i+4]).Mul(dv)
+		v0 := a.Add(md)
+		v1 := a.Add(dv.Mul(c64)).Sub(md)
+		acc0 = acc0.Add(sq64(v0))
+		acc1 = acc1.Add(sq64(v1))
+	}
+	t0, t1 := wedgeSSEScalar(r1[i:], d[i:], m[i:], n-i)
+	return sumI64(acc0) + t0, sumI64(acc1) + t1
+}

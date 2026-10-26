@@ -36,6 +36,7 @@ type speedCfg struct {
 	compound         bool
 	compTypes        bool // wedge / diffwtd / distance compound search
 	interIntra       bool // inter-intra search
+	compPerCand      bool // compound type search on every compound candidate
 	pruneTxZero      bool
 	interFullRD      int
 	intraPrune       bool
@@ -78,6 +79,7 @@ func speedPreset(speed int) *speedCfg {
 		compound:     true,
 		compTypes:    true,
 		interIntra:   true,
+		compPerCand:  speed <= 4,
 		interpSearch: true,
 	}
 	switch {
@@ -181,6 +183,8 @@ func speedPreset(speed int) *speedCfg {
 				s.compoundLastOnly = n != 0
 			case "comptypes":
 				s.compTypes = n != 0
+			case "comppercand":
+				s.compPerCand = n != 0
 			case "interintra":
 				s.interIntra = n != 0
 			case "interp":

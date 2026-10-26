@@ -135,3 +135,16 @@ func blockErrScalar(coeff, dqcoeff []int32, n int) int64 {
 	}
 	return s
 }
+
+func wedgeSSEScalar(r1, d, m []int32, n int) (e0, e1 int64) {
+	for i := 0; i < n; i++ {
+		a := 64 * int64(r1[i])
+		dd := int64(d[i])
+		mv := int64(m[i])
+		v0 := a + mv*dd
+		v1 := a + (64-mv)*dd
+		e0 += v0 * v0
+		e1 += v1 * v1
+	}
+	return
+}

@@ -120,3 +120,15 @@ func BlockErr(coeff, dqcoeff []int32, n int) int64 {
 	}
 	return blockErrScalar(coeff, dqcoeff, n)
 }
+
+// WedgeSSE returns, for i < n, the sums of v0^2 and v1^2 where
+// v0 = 64*r1[i] + m[i]*d[i] and v1 = 64*r1[i] + (64-m[i])*d[i]: the scaled
+// residual energies of a two-prediction mask blend with mask m and its
+// complement (r1 = src - p1, d = (src - p0) - r1). The SIMD path is exact
+// for |r1|, |d| < 2^17 and 0 <= m <= 64.
+func WedgeSSE(r1, d, m []int32, n int) (e0, e1 int64) {
+	if useSIMD {
+		return wedgeSSESIMD(r1, d, m, n)
+	}
+	return wedgeSSEScalar(r1, d, m, n)
+}

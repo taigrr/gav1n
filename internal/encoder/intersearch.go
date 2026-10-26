@@ -45,6 +45,7 @@ type interCand struct {
 	refs     [2]int
 	m        [2]mv
 	st       *mvStack
+	cmp      compInfo // compound type variant (compound.go)
 }
 
 // lumaInterTxPositions lists the luma transform blocks of an inter block
@@ -305,7 +306,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	defer func() { fe.seenBuf = seen[:0] }()
 	isSeen := func(cd *interCand) bool {
 		for i := range seen {
-			if seen[i].refs == cd.refs && seen[i].m == cd.m {
+			if seen[i].refs == cd.refs && seen[i].m == cd.m && seen[i].cmp == cd.cmp {
 				return true
 			}
 		}
@@ -343,8 +344,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		comp   int // 1: compound type search, 2: inter-intra search
 		motion int // motion mode trial of the winner (OBMC, LOCALWARP)
 	}
+	cands = fe.addCompVariants(&g, cands, s0, &n)
 	passes := []passSpec{{filter: fe.fp.interpFilterOr()}}
-	passes = appendCompPasses(passes, fe.compTypesOn(), fe.interIntraOn(), func(k int) passSpec { return passSpec{comp: k, filter: fe.fp.interpFilterOr()} })
+	passes = appendCompPasses(passes, fe.compTypesOn() && !fe.sp.compPerCand, fe.interIntraOn(), func(k int) passSpec { return passSpec{comp: k, filter: fe.fp.interpFilterOr()} })
 	fe.cs.resetTrack()
 	if fe.sp.lateTxType {
 		passes = append(passes, passSpec{late: true, filter: -1})
@@ -414,6 +416,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			blk.mv = cd.m
 			blk.stack = cd.st
 			blk.cmp = cmpOv
+			if pass == 0 {
+				blk.cmp = cd.cmp
+			}
 			if testForceComp != nil {
 				testForceComp(&blk)
 			}
