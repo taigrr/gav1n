@@ -133,6 +133,9 @@ func (fe *frameEnc[P]) setupAQ(fp *frameParams) {
 			a.sbLF[i] = [4]int{d, d, d, d}
 		}
 	}
+	if fp.allowIntrabc {
+		a.dlfPresent, a.sbLF = false, nil
+	}
 	fe.aqSegFinish(a, fp, inherit)
 	if !a.segEnabled && !a.dqPresent && !a.qm {
 		return

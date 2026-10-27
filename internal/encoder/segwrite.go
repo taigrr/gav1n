@@ -181,6 +181,9 @@ func (w *sbWriter[P]) writeIntraFrameModeInfoAQ(blk *blockInfo, g *blockGeom, cd
 		s.literal(blk.cdefIdx, fe.cfg.cdefBits)
 	}
 	w.writeDeltas(blk)
+	if writeIntrabcInfo(s, c, &fe.grid, &fe.cfg, blk, fe.lossless) {
+		return
+	}
 	actx, lctx := fe.grid.yModeCtx(r, col)
 	s.symbol(blk.yMode, c.IntraFrameYMode[actx][lctx][:])
 	writeIntraModesTail(s, c, &fe.grid, &fe.cfg, blk, g.hasChroma)

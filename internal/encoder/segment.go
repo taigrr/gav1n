@@ -145,7 +145,7 @@ func (f *frameParams) writeQMSegDelta(w *bitio.Writer, s *seqParams) {
 			w.F(a.dqRes, 2)
 		}
 	}
-	if a.dqPresent {
+	if a.dqPresent && !f.allowIntrabc {
 		w.Bool(a.dlfPresent)
 		if a.dlfPresent {
 			w.F(a.dlfRes, 2)

@@ -664,6 +664,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.setFrameGrain(fp, d)
 	e.planSuperres(fp)
+	fp.allowIntrabc = fp.frameIsIntra && fp.allowSC && fp.superresDenom == 0 && !e.cfg.NoIntraBC
 	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp,
 		done: make(chan struct{})}
 }

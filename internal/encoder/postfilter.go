@@ -4,7 +4,7 @@ package encoder
 // them and records the frame parameters.
 func (fe *frameEnc[P]) pickCdef() {
 	fp := fe.fp
-	if !fe.seq.cdef || fe.lossless {
+	if !fe.seq.cdef || fe.lossless || fp.allowIntrabc {
 		return
 	}
 	in := &cdefInput[P]{

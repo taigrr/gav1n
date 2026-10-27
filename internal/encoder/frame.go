@@ -128,6 +128,7 @@ type frameEnc[P pixel.Pixel] struct {
 
 	// screen content tools (palette.go, screen.go)
 	pal paletteScratch
+	ibc *ibcHash // intrabc source hash (intrabc.go)
 
 	// segmentation / delta q / qm (segment.go)
 	segScr  *segScratch[P]

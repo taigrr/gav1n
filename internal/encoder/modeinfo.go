@@ -60,6 +60,8 @@ type blockInfo struct {
 	stack        *mvStack // MV prediction state seen by the decoder for this block
 	pal          *paletteData
 	cmp          compInfo // compound / inter-intra (compound.go)
+	useIntrabc   bool
+	dvPred       mv // intrabc DV predictor (PredMv[0])
 }
 
 func blockWidth(bs int) int  { return 4 * int(spec.Num_4x4_Blocks_Wide[bs]) }
@@ -228,6 +230,7 @@ type frameCfg struct {
 	numPlanes      int
 	use128         bool
 	allowSC        bool // allow_screen_content_tools
+	allowIntrabc   bool
 	bitDepth       int
 }
 
@@ -238,6 +241,9 @@ func writeIntraFrameModeInfo(s *sink, c *CDFContext, g *modeGrid, f *frameCfg, b
 	s.symbol(b2i(blk.skip), c.Skip[g.skipCtx(r, col)][:])
 	if cdefPending && !blk.skip && f.cdefEnabled && !f.lossless {
 		s.literal(blk.cdefIdx, f.cdefBits)
+	}
+	if writeIntrabcInfo(s, c, g, f, blk, f.lossless) {
+		return
 	}
 	actx, lctx := g.yModeCtx(r, col)
 	s.symbol(blk.yMode, c.IntraFrameYMode[actx][lctx][:])

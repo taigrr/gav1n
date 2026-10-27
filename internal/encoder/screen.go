@@ -84,4 +84,5 @@ func (e *Encoder) decideScreen(pic *Picture, key bool) bool {
 func (fe *frameEnc[P]) setupScreen(fp *frameParams) {
 	fe.cfg.allowSC = fp.allowSC
 	fe.cfg.bitDepth = fe.bitDepth
+	fe.setupIntrabc(fp)
 }

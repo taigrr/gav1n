@@ -368,6 +368,8 @@ func (fe *frameEnc[P]) setupRefs(fp *frameParams, frameCDF *CDFContext) {
 	}
 	fe.activeRefs = fe.activeRefs[:0]
 	if fp.frameIsIntra {
+		fe.mvp = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols, forceIntegerMv: true,
+			orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
 		return
 	}
 	if fp.primaryRef != spec.PRIMARY_REF_NONE {

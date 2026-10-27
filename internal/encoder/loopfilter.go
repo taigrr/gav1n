@@ -166,7 +166,7 @@ func (fe *frameEnc[P]) planeSSE(plane int, pix []P, stride int) int64 {
 func (fe *frameEnc[P]) pickLoopFilter() {
 	fp := fe.fp
 	fp.lfLevel = [4]int{}
-	if fe.lossless || fe.sp.noLoopFilter {
+	if fe.lossless || fe.sp.noLoopFilter || fp.allowIntrabc {
 		return
 	}
 	fe.buildLfTx()

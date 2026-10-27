@@ -12,6 +12,9 @@ import (
 func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
 	fe.setBlockLambda(r, c, bsize)
 	if fe.fp.frameIsIntra {
+		if fe.fp.allowIntrabc {
+			return fe.searchIntraOrIntrabc(r, c, bsize, depth)
+		}
 		return fe.searchIntraBlock(r, c, bsize, depth)
 	}
 	sA := &fe.snaps[depth][4]
