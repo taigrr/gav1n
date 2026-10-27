@@ -118,6 +118,7 @@ func TestOptimizeTxbRateEquivalence(t *testing.T) {
 	for it := 0; it < 20000; it++ {
 		if it%500 == 0 {
 			fe.cdf.InitCoeff(rng.IntN(256))
+			fe.coefCost.invalidate()
 		}
 		c, ok := randCoefCase(rng)
 		if !ok {

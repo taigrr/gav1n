@@ -19,6 +19,7 @@ type tileResult struct {
 func (fe *frameEnc[P]) searchTile(fp *frameParams, tr, tc int, frameCDF *CDFContext, rowWorkers int) {
 	fe.setTile(fp, tr, tc)
 	fe.cdf = *frameCDF
+	fe.coefCost.invalidate()
 	if !fp.frameIsIntra {
 		fe.buildMvCosts()
 	}
@@ -48,6 +49,7 @@ func (fe *frameEnc[P]) searchRow(r, ri, nCols int, rowCDF []CDFContext, sync *ro
 		sync.wait(ri-1, min(2, nCols))
 	}
 	fe.cdf = rowCDF[ri]
+	fe.coefCost.invalidate()
 	fe.cc.clearLeft()
 	fe.acc.clearLeft()
 	aw := sbWriter[P]{fe: fe, s: sink{}, cdf: &fe.cdf, cc: &fe.acc, cursor: len(fe.blocks)}
@@ -62,6 +64,7 @@ func (fe *frameEnc[P]) searchRow(r, ri, nCols int, rowCDF []CDFContext, sync *ro
 		fe.clearBlockDecoded(r, c)
 		fe.searchPartition(r, c, fe.sbSize, 0)
 		aw.writeSB(r, c)
+		fe.coefCost.invalidate()
 		if fe.tokens != nil {
 			fe.tokens <- struct{}{}
 		}

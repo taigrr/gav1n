@@ -8,7 +8,8 @@ type snapshot[P pixel.Pixel] struct {
 	pix                    [3][]P
 	geo                    [3][4]int // x, y, w, h per plane
 	ctx                    [3][4][]uint8
-	bd                     [3][bdStride * bdStride]bool
+	bd                     [3][bdStride * bdStride]bool // rows bdLo..bdHi saved
+	bdLo, bdHi             [3]int
 	mi                     []miInfo
 	miGeo                  [4]int
 	planes                 int // bitmask
@@ -67,7 +68,17 @@ func (s *snapshot[P]) save(fe *frameEnc[P], r, c, bsize, planes int, tail bool, 
 		s.ctx[p][1] = append(s.ctx[p][1][:0], fe.cc.aboveDc[p][x4:x4+w4]...)
 		s.ctx[p][2] = append(s.ctx[p][2][:0], fe.cc.leftLevel[p][y4:y4+h4]...)
 		s.ctx[p][3] = append(s.ctx[p][3][:0], fe.cc.leftDc[p][y4:y4+h4]...)
-		s.bd[p] = fe.blockDecoded[p]
+		// markDecoded only touches transform blocks of this block, which
+		// lie in its SB-relative rows; save those rows (plus a margin).
+		subY := 0
+		if p > 0 {
+			subY = fe.subY
+		}
+		sbr := (r & fe.sbMask) >> uint(subY)
+		h4b := max(1, (blockHeight(bsize)>>2)>>uint(subY))
+		lo, hi := max(0, sbr), min(bdStride, sbr+h4b+2)
+		s.bdLo[p], s.bdHi[p] = lo, hi
+		copy(s.bd[p][lo*bdStride:hi*bdStride], fe.blockDecoded[p][lo*bdStride:hi*bdStride])
 	}
 	rows := min(blockHeight(bsize)>>2, fe.miRows-r)
 	cols := min(blockWidth(bsize)>>2, fe.miCols-c)
@@ -99,7 +110,8 @@ func (s *snapshot[P]) restore(fe *frameEnc[P]) {
 		copy(fe.cc.aboveDc[p][x4:], s.ctx[p][1])
 		copy(fe.cc.leftLevel[p][y4:], s.ctx[p][2])
 		copy(fe.cc.leftDc[p][y4:], s.ctx[p][3])
-		fe.blockDecoded[p] = s.bd[p]
+		lo, hi := s.bdLo[p], s.bdHi[p]
+		copy(fe.blockDecoded[p][lo*bdStride:hi*bdStride], s.bd[p][lo*bdStride:hi*bdStride])
 	}
 	r, c, rows, cols := s.miGeo[0], s.miGeo[1], s.miGeo[2], s.miGeo[3]
 	for i := 0; i < rows; i++ {

@@ -25,7 +25,7 @@ type txbCoder struct {
 
 const levGridPad = 4
 
-func newTxbCoder(cdf *CDFContext, txSz, txType, plane int, scratch *[(32 + levGridPad) * (32 + levGridPad)]uint8) txbCoder {
+func newTxbCoder(cdf *CDFContext, txSz, txType, plane int, scratch *[(32 + levGridPad) * (32 + levGridPad)]uint8, clearGrid bool) txbCoder {
 	adj := int(spec.Adjusted_Tx_Size[txSz])
 	bwl := uint(spec.Tx_Width_Log2[adj])
 	tc := txbCoder{
@@ -40,7 +40,9 @@ func newTxbCoder(cdf *CDFContext, txSz, txType, plane int, scratch *[(32 + levGr
 	}
 	tc.lst = tc.width + levGridPad
 	tc.grid = scratch[:(tc.height+levGridPad)*tc.lst]
-	clear(tc.grid)
+	if clearGrid {
+		clear(tc.grid)
+	}
 	l := tc.lst
 	switch tc.txClass {
 	case spec.TX_CLASS_2D:
@@ -141,7 +143,7 @@ func (fe *frameEnc[P]) optimizeTxb(levels, coeffs []int32, scan []uint16, eob, t
 	sh := dqShift(txSz)
 	distShift := uint(costShift + 4 + 2*sh)
 	var grid [(32 + levGridPad) * (32 + levGridPad)]uint8
-	tc := newTxbCoder(&fe.cdf, txSz, txType, plane, &grid)
+	tc := newTxbCoder(&fe.cdf, txSz, txType, plane, &grid, true)
 	lambda := fe.lambda
 	distOf := func(a, lv, q int64) int64 {
 		e := a - ((lv * q) >> sh)

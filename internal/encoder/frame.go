@@ -138,6 +138,9 @@ type frameEnc[P pixel.Pixel] struct {
 	// winner is recoded with the full search.
 	fastTx    bool
 	uvCandBuf []int
+	coefCost  coefCostCache
+	rdoqNZ    [1024]uint16
+	rdoqZ     [1024]uint16
 	rdoqGrid  [(32 + levGridPad) * (32 + levGridPad)]uint8
 	curQM     []uint8
 

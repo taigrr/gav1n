@@ -16,14 +16,13 @@ func (fe *frameEnc[P]) optimizeTxbRate(levels, coeffs []int32, scan []uint16, eo
 	dcSignCdf []uint16) (outEob, rate, culLevel, dcCategory int) {
 	sh := dqShift(txSz)
 	distShift := uint(costShift + 4 + 2*sh)
-	tc := newTxbCoder(&fe.cdf, txSz, txType, plane, &fe.rdoqGrid)
-	baseCdfs := &fe.cdf.CoeffBase[tc.txSzCtx][tc.ptype]
-	brCdfs := &fe.cdf.CoeffBr[min(tc.txSzCtx, spec.TX_32X32)][tc.ptype]
+	tc := newTxbCoder(&fe.cdf, txSz, txType, plane, &fe.rdoqGrid, false)
+	tab := fe.coefCost.get(&fe.cdf, tc.txSzCtx, tc.ptype)
 	// lvRate is levelRate with the base row and br row resolved once.
-	lvRate := func(baseRow, brRow *[5]uint16, level int) int {
-		r := sym4Cost(baseRow, min(level, 3))
+	lvRate := func(baseRow *[4]int32, brRow *[spec.COEFF_BASE_RANGE + 1]int32, level int) int {
+		r := int(baseRow[min(level, 3)])
 		if level > spec.NUM_BASE_LEVELS {
-			r += brCost(brRow, level-spec.NUM_BASE_LEVELS-1)
+			r += int(brRow[min(level-spec.NUM_BASE_LEVELS-1, spec.COEFF_BASE_RANGE)])
 			if level > spec.NUM_BASE_LEVELS+spec.COEFF_BASE_RANGE {
 				r += (2*bits.Len(uint(level-spec.NUM_BASE_LEVELS-spec.COEFF_BASE_RANGE)) - 1) * costOne
 			}
@@ -36,13 +35,23 @@ func (fe *frameEnc[P]) optimizeTxbRate(levels, coeffs []int32, scan []uint16, eo
 		return (e * e) << distShift >> 6
 	}
 	nnz := 0
-	for ci := eob - 1; ci >= 0; ci-- {
+	// Split scan positions into nonzero and zero lists without branches.
+	// Zero positions are never set, and their neighbours (later in scan)
+	// are final once the nonzero pass is done, so their base rates can be
+	// summed afterwards with identical contexts.
+	nzList, zList := fe.rdoqNZ[:eob], fe.rdoqZ[:eob]
+	nNZ, nZ := 0, 0
+	for ci, p := range scan[:eob] {
+		z := b2i(levels[p] == 0)
+		nzList[nNZ] = uint16(ci)
+		zList[nZ] = p
+		nNZ += 1 - z
+		nZ += z
+	}
+	for k := nNZ - 1; k >= 0; k-- {
+		ci := int(nzList[k])
 		pos := int(scan[ci])
 		lv := int(levels[pos])
-		if lv == 0 {
-			rate += sym4Cost(&baseCdfs[tc.baseCtx(pos)], 0)
-			continue
-		}
 		neg := lv < 0
 		if neg {
 			lv = -lv
@@ -72,10 +81,10 @@ func (fe *frameEnc[P]) optimizeTxbRate(levels, coeffs []int32, scan []uint16, eo
 				}
 			}
 		} else {
-			baseRow := &baseCdfs[tc.baseCtx(pos)]
-			var brRow *[5]uint16
+			baseRow := &tab.base[tc.baseCtx(pos)]
+			var brRow *[spec.COEFF_BASE_RANGE + 1]int32
 			if lv > spec.NUM_BASE_LEVELS {
-				brRow = &brCdfs[tc.brCtx(pos)]
+				brRow = &tab.br[tc.brCtx(pos)]
 			}
 			r0 := lvRate(baseRow, brRow, lv)
 			r1 := lvRate(baseRow, brRow, lv-1)
@@ -101,6 +110,21 @@ func (fe *frameEnc[P]) optimizeTxbRate(levels, coeffs []int32, scan []uint16, eo
 		}
 		tc.set(pos, best)
 	}
+	// tc.baseCtx inlined for the zero list.
+	g, bo := tc.grid, tc.baseOff
+	o0, o1, o2, o3, o4 := tc.o[0], tc.o[1], tc.o[2], tc.o[3], tc.o[4]
+	bw, lst, wm := tc.bwl, tc.lst, tc.width-1
+	for _, p := range zList[:nZ] {
+		pos := int(p)
+		off := int(bo[pos])
+		i := (pos>>bw)*lst + pos&wm
+		mag := int(g[i+o0]) + int(g[i+o1]) + int(g[i+o2]) + int(g[i+o3]) + int(g[i+o4])
+		ctx := min((mag+64)>>7, 4) + off
+		if off == 0xff {
+			ctx = 0
+		}
+		rate += int(tab.base[ctx][0])
+	}
 	if dc := levels[0]; dc != 0 {
 		sign := b2i(dc < 0)
 		rate += symCost(dcSignCdf, sign, 2) + (nnz-1)*costOne
@@ -109,6 +133,10 @@ func (fe *frameEnc[P]) optimizeTxbRate(levels, coeffs []int32, scan []uint16, eo
 		rate += nnz * costOne
 	}
 	rate += eobRate(&fe.cdf, tc.ptype, tc.txSzCtx, txSz, tc.txClass, eob)
+	// fe.rdoqGrid is kept all-zero between calls: undo this call's sets.
+	for _, ci := range nzList[:nNZ] {
+		tc.set(int(scan[ci]), 0)
+	}
 	return eob, rate, min(63, culLevel), dcCategory
 }
 
