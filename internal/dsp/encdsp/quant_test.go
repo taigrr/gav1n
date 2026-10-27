@@ -1,6 +1,7 @@
 package encdsp
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -40,5 +41,20 @@ func TestAboveMaskDequant(t *testing.T) {
 		if !slices.Equal(d1, d2) {
 			t.Fatalf("Dequant n=%d", n)
 		}
+	}
+}
+
+func BenchmarkAboveMask(b *testing.B) {
+	c := make([]int32, 1024)
+	for i := range c {
+		c[i] = int32(i*7919%61) - 30
+	}
+	var mask [16]uint64
+	for _, n := range []int{16, 64, 256, 1024} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			for b.Loop() {
+				AboveMask(c[:n], 20, mask[:])
+			}
+		})
 	}
 }

@@ -59,3 +59,5 @@ func ld4x2(s []uint8, o0, o1 int) u8x16 {
 	copy(t[4:8], s[o1:o1+4])
 	return archsimd.LoadUint8x16Array(&t)
 }
+
+func aboveMask16(c []int32, thr int32, mask []uint64) int { return 0 }

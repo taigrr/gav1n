@@ -534,7 +534,7 @@ func aboveMaskSIMD(c []int32, thr int32, mask []uint64) {
 	n := len(c)
 	t := archsimd.BroadcastInt32x4(thr - 1)
 	lb := archsimd.LoadInt32x4Array(&laneBits)
-	i := 0
+	i := aboveMask16(c, thr, mask)
 	for ; i+4 <= n; i += 4 {
 		a := archsimd.LoadInt32x4Array((*[4]int32)(c[i:])).Abs()
 		m := sum4(a.Greater(t).ToInt32x4().And(lb))

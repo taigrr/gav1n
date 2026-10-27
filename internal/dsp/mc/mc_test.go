@@ -491,3 +491,30 @@ func TestBlends(t *testing.T) {
 	t.Run("u8", func(t *testing.T) { testBlends[uint8](t, 12) })
 	t.Run("u16", func(t *testing.T) { testBlends[uint16](t, 13) })
 }
+
+// TestBlockInterPredU8Small covers the 8-bit fast paths on narrow and
+// non-square blocks for every filter and phase.
+func TestBlockInterPredU8Small(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 5))
+	dst := make([]int32, 16*32)
+	ref := newRefPlane[uint8](rng, 48, 48, 8)
+	for _, compound := range []bool{false, true} {
+		rr := refRoundingVars(8, compound)
+		for _, wh := range [][2]int{{4, 4}, {4, 8}, {4, 16}, {8, 4}, {8, 8}, {16, 4}, {16, 32}, {4, 2}} {
+			w, h := wh[0], wh[1]
+			for fx := range 4 {
+				for fy := range 4 {
+					for px := range 16 {
+						for py := range 16 {
+							x := (10 << 10) + px<<6
+							y := (12 << 10) + py<<6
+							BlockInterPred(dst, w, ref.pix, ref.stride, ref.lastX, ref.lastY, x, y, scaleOne, scaleOne, w, h, fx, fy, toRounding(rr))
+							want := refBlockInterPred(ref.rows, ref.lastX, ref.lastY, x, y, scaleOne, scaleOne, w, h, [2]int{fy, fx}, rr)
+							comparePred(t, "u8small", dst, w, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}

@@ -35,6 +35,11 @@ func widenBlock[P pixel.Pixel](d []int32, dStride int, s []P, sStride, w, h int,
 }
 
 func hBlock[P pixel.Pixel](d []int32, dStride int, s []P, sStride, w, h int, f *[8]int16, r0, r2 int) {
+	if simdOK && w == 4 {
+		if src, ok := any(s).([]uint8); ok && hBlockU8(d, dStride, src, sStride, w, h, f, r0, r2) {
+			return
+		}
+	}
 	if !simdOK || w < 8 {
 		hBlockScalar(d, dStride, s, sStride, w, h, f, r0, r2)
 		return

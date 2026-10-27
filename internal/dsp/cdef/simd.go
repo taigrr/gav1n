@@ -13,15 +13,12 @@ func loadRows(src []uint16, o, stride, w int) archsimd.Int16x8 {
 	if w == 8 {
 		return archsimd.LoadUint16x8(src[o : o+8]).ConvertToInt16()
 	}
-	var t [8]uint16
-	copy(t[:4], src[o:o+4])
-	copy(t[4:], src[o+stride:o+stride+4])
-	return archsimd.LoadUint16x8Array(&t).ConvertToInt16()
+	return ld4x2(src, o, o+stride)
 }
 
-func vconstrain(diff archsimd.Int16x8, thr archsimd.Int16x8, adj uint64, zero archsimd.Int16x8) archsimd.Int16x8 {
+func vconstrain(diff archsimd.Int16x8, thr archsimd.Int16x8, adj shiftArg, zero archsimd.Int16x8) archsimd.Int16x8 {
 	a := diff.Abs()
-	r := thr.Sub(a.ShiftAllRight(adj)).Max(zero).Min(a)
+	r := thr.Sub(sra16(a, adj)).Max(zero).Min(a)
 	return r.Neg().IfElse(diff.Less(zero), r)
 }
 
@@ -30,37 +27,43 @@ func filterSIMD[P pixel.Pixel](dst []P, dstOff, dstStride int, src []uint16, src
 	vl := archsimd.BroadcastInt16x8(VeryLarge)
 	priThr := archsimd.BroadcastInt16x8(int16(pr.priStr))
 	secThr := archsimd.BroadcastInt16x8(int16(pr.secStr))
-	priAdj, secAdj := uint64(pr.priAdj), uint64(pr.secAdj)
+	priAdj, secAdj := mkShift(uint64(pr.priAdj)), mkShift(uint64(pr.secAdj))
+	sh15, sh4 := mkShift(15), mkShift(4)
 	priTap := [2]archsimd.Int16x8{archsimd.BroadcastInt16x8(int16(pr.priTap0)), archsimd.BroadcastInt16x8(int16(pr.priTap1))}
 	secTap := [2]archsimd.Int16x8{archsimd.BroadcastInt16x8(int16(pr.secTap0)), archsimd.BroadcastInt16x8(int16(pr.secTap1))}
 	eight := archsimd.BroadcastInt16x8(8)
 	rowsPer := 8 / w
 	hasPri, hasSec := pr.priStr != 0, pr.secStr != 0
 	var out [8]int16
+	// Primary taps (t=0) for k=0,1 and both signs; secondary taps t=1,2.
+	po := [4]int{offs[0], -offs[0], offs[1], -offs[1]}
+	so := [8]int{offs[2], -offs[2], offs[3], -offs[3], offs[4], -offs[4], offs[5], -offs[5]}
 	for i := 0; i < h; i += rowsPer {
 		o := srcOff + i*srcStride
 		x := loadRows(src, o, srcStride, w)
 		sum, mx, mn := zero, x, x
-		for k := range 2 {
-			for t := range 3 {
-				d := offs[t*2+k]
-				for _, oo := range [2]int{o + d, o - d} {
-					p := loadRows(src, oo, srcStride, w)
-					if t == 0 {
-						if hasPri {
-							sum = sum.Add(vconstrain(p.Sub(x), priThr, priAdj, zero).Mul(priTap[k]))
-						}
-					} else if hasSec {
-						sum = sum.Add(vconstrain(p.Sub(x), secThr, secAdj, zero).Mul(secTap[k]))
-					}
-					mx = mx.Max(p.Masked(p.NotEqual(vl)))
-					mn = mn.Min(p)
-				}
+		for j, d := range po {
+			p := loadRows(src, o+d, srcStride, w)
+			if hasPri {
+				sum = sum.Add(vconstrain(p.Sub(x), priThr, priAdj, zero).Mul(priTap[j>>1]))
 			}
+			mx = mx.Max(p.Masked(p.NotEqual(vl)))
+			mn = mn.Min(p)
 		}
-		y := x.Add(sum.Add(eight).Add(sum.ShiftAllRight(15)).ShiftAllRight(4)).Max(mn).Min(mx)
-		y.StoreArray(&out)
+		for j, d := range so {
+			p := loadRows(src, o+d, srcStride, w)
+			if hasSec {
+				sum = sum.Add(vconstrain(p.Sub(x), secThr, secAdj, zero).Mul(secTap[(j>>1)&1]))
+			}
+			mx = mx.Max(p.Masked(p.NotEqual(vl)))
+			mn = mn.Min(p)
+		}
+		y := x.Add(sra16(sum.Add(eight).Add(sra16(sum, sh15)), sh4)).Max(mn).Min(mx)
 		do := dstOff + i*dstStride
+		if storeOut(dst, do, dstStride, w, y) {
+			continue
+		}
+		y.StoreArray(&out)
 		if w == 8 {
 			d := dst[do : do+8 : do+8]
 			for j := range 8 {

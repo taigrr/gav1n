@@ -48,3 +48,30 @@ func ld4x2(s []uint8, o0, o1 int) u8x16 {
 	x1 := *(*uint32)(unsafe.Pointer(&s[o1 : o1+4][0]))
 	return archsimd.BroadcastUint64x2(uint64(x0) | uint64(x1)<<32).ReshapeToUint8s()
 }
+
+var bitW16 = [2][8]uint16{{1, 2, 4, 8, 16, 32, 64, 128}, {256, 512, 1024, 2048, 4096, 8192, 16384, 32768}}
+
+func cmpPair(c []int32, t archsimd.Int32x4) archsimd.Uint16x8 {
+	m0 := archsimd.LoadInt32x4(c[0:4]).Abs().Greater(t).ToInt32x4().SaturateToInt16()
+	m1 := archsimd.LoadInt32x4(c[4:8]).Abs().Greater(t).ToInt32x4().SaturateToInt16()
+	return m0.ToBits().ReshapeToUint64s().InterleaveLo(m1.ToBits().ReshapeToUint64s()).ReshapeToUint16s()
+}
+
+// aboveMask16 handles AboveMask 16 coefficients at a time and returns the
+// number processed.
+func aboveMask16(c []int32, thr int32, mask []uint64) int {
+	t := archsimd.BroadcastInt32x4(thr - 1)
+	w0 := archsimd.LoadUint16x8Array(&bitW16[0])
+	w1 := archsimd.LoadUint16x8Array(&bitW16[1])
+	n := len(c) &^ 15
+	for i := 0; i < n; i += 64 {
+		var m uint64
+		for k := 0; k < 64 && i+k < n; k += 16 {
+			cc := c[i+k : i+k+16]
+			v := cmpPair(cc[0:8], t).And(w0).Or(cmpPair(cc[8:16], t).And(w1))
+			m |= uint64(v.ReduceSum()) << uint(k)
+		}
+		mask[i>>6] |= m
+	}
+	return n
+}
