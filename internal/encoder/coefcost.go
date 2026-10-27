@@ -110,36 +110,7 @@ func coeffCost(cdf *CDFContext, ptype, txSzCtx, txSz, txType, eob int, levels []
 	scan := scanFor(txSz, txType)
 	txClass := getTxClass(txType)
 
-	// end of block position
-	eobMultisize := min(int(spec.Tx_Width_Log2[txSz]), 5) + min(int(spec.Tx_Height_Log2[txSz]), 5) - 4
-	ectx := b2i(txClass != spec.TX_CLASS_2D)
-	eobPt := 1
-	if eob >= 2 {
-		eobPt = bits.Len(uint(eob-1)) + 1
-	}
-	sym := eobPt - 1
-	switch eobMultisize {
-	case 0:
-		cost += symCost(cdf.EobPt16[ptype][ectx][:], sym, 5)
-	case 1:
-		cost += symCost(cdf.EobPt32[ptype][ectx][:], sym, 6)
-	case 2:
-		cost += symCost(cdf.EobPt64[ptype][ectx][:], sym, 7)
-	case 3:
-		cost += symCost(cdf.EobPt128[ptype][ectx][:], sym, 8)
-	case 4:
-		cost += symCost(cdf.EobPt256[ptype][ectx][:], sym, 9)
-	case 5:
-		cost += symCost(cdf.EobPt512[ptype][:], sym, 10)
-	default:
-		cost += symCost(cdf.EobPt1024[ptype][:], sym, 11)
-	}
-	if eobPt >= 3 {
-		rem := eob - ((1 << uint(eobPt-2)) + 1)
-		shift := eobPt - 3
-		cost += symCost(cdf.EobExtra[txSzCtx][ptype][eobPt-3][:], (rem>>uint(shift))&1, 2)
-		cost += shift * costOne
-	}
+	cost = eobRate(cdf, ptype, txSzCtx, txSz, txClass, eob)
 
 	adjTxSz := int(spec.Adjusted_Tx_Size[txSz])
 	bwl := uint(spec.Tx_Width_Log2[adjTxSz])
@@ -262,4 +233,39 @@ func coeffCost(cdf *CDFContext, ptype, txSzCtx, txSz, txType, eob int, levels []
 		cost += nnz * costOne
 	}
 	return cost, min(63, culLevel), dcCategory
+}
+
+// eobRate is the rate of the end-of-block position symbols.
+func eobRate(cdf *CDFContext, ptype, txSzCtx, txSz, txClass, eob int) (cost int) {
+	eobMultisize := min(int(spec.Tx_Width_Log2[txSz]), 5) + min(int(spec.Tx_Height_Log2[txSz]), 5) - 4
+	ectx := b2i(txClass != spec.TX_CLASS_2D)
+	eobPt := 1
+	if eob >= 2 {
+		eobPt = bits.Len(uint(eob-1)) + 1
+	}
+	sym := eobPt - 1
+	switch eobMultisize {
+	case 0:
+		cost += symCost(cdf.EobPt16[ptype][ectx][:], sym, 5)
+	case 1:
+		cost += symCost(cdf.EobPt32[ptype][ectx][:], sym, 6)
+	case 2:
+		cost += symCost(cdf.EobPt64[ptype][ectx][:], sym, 7)
+	case 3:
+		cost += symCost(cdf.EobPt128[ptype][ectx][:], sym, 8)
+	case 4:
+		cost += symCost(cdf.EobPt256[ptype][ectx][:], sym, 9)
+	case 5:
+		cost += symCost(cdf.EobPt512[ptype][:], sym, 10)
+	default:
+		cost += symCost(cdf.EobPt1024[ptype][:], sym, 11)
+	}
+	if eobPt >= 3 {
+		rem := eob - ((1 << uint(eobPt-2)) + 1)
+		shift := eobPt - 3
+		cost += symCost(cdf.EobExtra[txSzCtx][ptype][eobPt-3][:], (rem>>uint(shift))&1, 2)
+		cost += shift * costOne
+	}
+
+	return cost
 }

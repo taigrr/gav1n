@@ -132,3 +132,30 @@ func WedgeSSE(r1, d, m []int32, n int) (e0, e1 int64) {
 	}
 	return wedgeSSEScalar(r1, d, m, n)
 }
+
+// Dequant sets dq[i] = clamp(sign(lv[i]) * ((|lv[i]| & 0xFFFFF) * q & 0xFFFFFF) >> shift)
+// for every i, with q = dcQ for i == 0 and acQ otherwise (the AV1
+// dequantization of a raster level block; zero levels give zero).
+func Dequant(dq, lv []int32, dcQ, acQ int32, shift uint, minV, maxV int32) {
+	dq = dq[:len(lv)]
+	if useSIMD {
+		dequantSIMD(dq, lv, acQ, shift, minV, maxV)
+	} else {
+		dequantScalar(dq, lv, acQ, shift, minV, maxV, 0)
+	}
+	if len(lv) > 0 {
+		dequantScalar(dq[:1], lv[:1], dcQ, shift, minV, maxV, 0)
+	}
+}
+
+// AboveMask sets bit i of mask (mask[i>>6] bit i&63) iff |c[i]| >= thr and
+// clears the other bits; mask needs (len(c)+63)/64 words. |c[i]| < 2^31.
+func AboveMask(c []int32, thr int32, mask []uint64) {
+	mask = mask[:(len(c)+63)>>6]
+	clear(mask)
+	if useSIMD {
+		aboveMaskSIMD(c, thr, mask)
+		return
+	}
+	aboveMaskScalar(c, thr, mask, 0)
+}

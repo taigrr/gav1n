@@ -72,4 +72,23 @@ func init() {
 	c[spec.TX_16X16] = u8to16(spec.Mcol_Scan_16x16[:])
 	c[spec.TX_4X16] = u8to16(spec.Mcol_Scan_4x16[:])
 	c[spec.TX_16X4] = u8to16(spec.Mcol_Scan_16x4[:])
+	for _, tabs := range []*[spec.TX_SIZES_ALL][]uint16{d, m, c} {
+		for i, t := range tabs {
+			if t != nil {
+				tabs[i] = withInverse(t)
+			}
+		}
+	}
+}
+
+// withInverse returns a copy of scan whose backing array continues with
+// the inverse scan, so inverseScan is a reslice.
+func withInverse(scan []uint16) []uint16 {
+	n := len(scan)
+	buf := make([]uint16, 2*n)
+	copy(buf, scan)
+	for i, p := range scan {
+		buf[n+int(p)] = uint16(i)
+	}
+	return buf[:n]
 }

@@ -45,3 +45,9 @@ func sseInt16SIMD(a []int16, n int) int64     { return sseInt16Scalar(a, n) }
 func blockErrSIMD(c, dq []int32, n int) int64 { return blockErrScalar(c, dq, n) }
 
 func wedgeSSESIMD(r1, d, m []int32, n int) (int64, int64) { return wedgeSSEScalar(r1, d, m, n) }
+
+func aboveMaskSIMD(c []int32, thr int32, mask []uint64) { aboveMaskScalar(c, thr, mask, 0) }
+
+func dequantSIMD(dq, lv []int32, q int32, shift uint, minV, maxV int32) {
+	dequantScalar(dq, lv, q, shift, minV, maxV, 0)
+}

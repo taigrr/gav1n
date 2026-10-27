@@ -235,26 +235,13 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 	maxY4 := fe.miRows >> uint(subY)
 	x4, y4 := startX>>2, startY>>2
 	w4, h4 := w>>2, h>>2
-	var saveA, saveAD, saveL, saveLD [16]uint8
-	copy(saveA[:w4], fe.cc.aboveLevel[plane][x4:])
-	copy(saveAD[:w4], fe.cc.aboveDc[plane][x4:])
-	copy(saveL[:h4], fe.cc.leftLevel[plane][y4:])
-	copy(saveLD[:h4], fe.cc.leftDc[plane][y4:])
-	restoreCtx := func() {
-		copy(fe.cc.aboveLevel[plane][x4:x4+w4], saveA[:w4])
-		copy(fe.cc.aboveDc[plane][x4:x4+w4], saveAD[:w4])
-		copy(fe.cc.leftLevel[plane][y4:y4+h4], saveL[:h4])
-		copy(fe.cc.leftDc[plane][y4:y4+h4], saveLD[:h4])
-	}
 	tw, th := min(w, 32), min(h, 32)
 	n := tw * th
 
 	// candidate: no residual
-	s := fe.countSink()
-	writeCoeffs(&s, &fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, spec.DCT_DCT, 0, nil, &fe.quantScr)
-	restoreCtx()
+	bestRate, _, _ := coeffRate(&fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, spec.DCT_DCT, 0, nil)
 	bestDist := fe.sseClip(plane, startX, startY, w, h, pred, w)
-	bestRate := s.cost
+	bestCul, bestDcCat := 0, 0
 	bestJ := fe.rd(bestRate, bestDist)
 	bestEob := 0
 	bestType := spec.DCT_DCT
@@ -353,15 +340,14 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		if eob == 0 {
 			continue
 		}
-		if fe.sp.rdoq && !fe.lossless && !(fe.fastTx) {
-			eob = fe.optimizeTxb(fe.levelBuf[:n], coefs, scan, eob, txSz, txType, plane, dcQ, acQ)
-			if eob == 0 {
-				continue
-			}
+		var rate, cul, dcCat int
+		if fe.sp.rdoq && !fe.lossless && !fe.fastTx {
+			head, dcCdf := coeffRateHead(&fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, txType)
+			eob, rate, cul, dcCat = fe.optimizeTxbRate(fe.levelBuf[:n], coefs, scan, eob, txSz, txType, plane, dcQ, acQ, dcCdf)
+			rate += head
+		} else {
+			rate, cul, dcCat = coeffRate(&fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, txType, eob, fe.levelBuf[:n])
 		}
-		s := fe.countSink()
-		writeCoeffs(&s, &fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, txType, eob, fe.levelBuf[:n], &fe.quantScr)
-		restoreCtx()
 		tmp := fe.tmpBuf[:w*h]
 		copy(tmp, pred)
 		if qm != nil {
@@ -371,9 +357,10 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		}
 		itx.InvTxfmAdd(tmp, w, fe.dqBuf[:n], txSz, txType, eob, fe.lossless, fe.bitDepth)
 		dist := fe.sseClip(plane, startX, startY, w, h, tmp, w)
-		j := fe.rd(s.cost, dist)
+		j := fe.rd(rate, dist)
 		if j < bestJ {
-			bestJ, bestDist, bestRate, bestEob, bestType = j, dist, s.cost, eob, txType
+			bestJ, bestDist, bestRate, bestEob, bestType = j, dist, rate, eob, txType
+			bestCul, bestDcCat = cul, dcCat
 			copy(fe.bestLevels[:n], fe.levelBuf[:n])
 			copy(fe.bestBuf[:w*h], tmp)
 		}
@@ -387,8 +374,7 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 	if bestEob > 0 {
 		lv = fe.bestLevels[:n]
 	}
-	s = fe.countSink()
-	writeCoeffs(&s, &fe.cdf, &fe.cc, b, maxX4, maxY4, plane, x4, y4, txSz, bestType, bestEob, lv, &fe.quantScr)
+	setCoefCtx(&fe.cc, plane, x4, y4, txSz, bestCul, bestDcCat)
 	tb := txbInfo{plane: plane, x4: x4, y4: y4, txSz: txSz, txType: bestType, eob: bestEob, coefOff: len(fe.coefs)}
 	if bestEob > 0 {
 		fe.coefs = append(fe.coefs, lv...)

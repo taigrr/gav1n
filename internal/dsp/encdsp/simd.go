@@ -458,3 +458,38 @@ func wedgeSSESIMD(r1, d, m []int32, n int) (int64, int64) {
 	t0, t1 := wedgeSSEScalar(r1[i:], d[i:], m[i:], n-i)
 	return sumI64(acc0) + t0, sumI64(acc1) + t1
 }
+
+func dequantSIMD(dq, lv []int32, q int32, shift uint, minV, maxV int32) {
+	n := len(lv)
+	qv := archsimd.BroadcastInt32x4(q)
+	m20 := archsimd.BroadcastInt32x4(0xFFFFF)
+	m24 := archsimd.BroadcastInt32x4(0xFFFFFF)
+	lo := archsimd.BroadcastInt32x4(minV)
+	hi := archsimd.BroadcastInt32x4(maxV)
+	zero := archsimd.Int32x4{}
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		l := archsimd.LoadInt32x4Array((*[4]int32)(lv[i:]))
+		d := l.Abs().And(m20).Mul(qv).And(m24).ShiftAllRight(uint64(shift))
+		d = d.Neg().IfElse(l.Less(zero), d)
+		d.Max(lo).Min(hi).StoreArray((*[4]int32)(dq[i:]))
+	}
+	dequantScalar(dq, lv, q, shift, minV, maxV, i)
+}
+
+var laneBits = [4]int32{1, 2, 4, 8}
+
+func aboveMaskSIMD(c []int32, thr int32, mask []uint64) {
+	n := len(c)
+	t := archsimd.BroadcastInt32x4(thr - 1)
+	lb := archsimd.LoadInt32x4Array(&laneBits)
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		a := archsimd.LoadInt32x4Array((*[4]int32)(c[i:])).Abs()
+		m := a.Greater(t).ToInt32x4().And(lb).ReduceSum()
+		if m != 0 {
+			mask[i>>6] |= uint64(m) << uint(i&63)
+		}
+	}
+	aboveMaskScalar(c, thr, mask, i)
+}

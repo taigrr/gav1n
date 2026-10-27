@@ -148,3 +148,30 @@ func wedgeSSEScalar(r1, d, m []int32, n int) (e0, e1 int64) {
 	}
 	return
 }
+
+func dequantScalar(dq, lv []int32, q int32, shift uint, minV, maxV int32, start int) {
+	for i := start; i < len(lv); i++ {
+		l := lv[i]
+		a := l
+		if a < 0 {
+			a = -a
+		}
+		d := int32(uint32(a&0xFFFFF)*uint32(q)&0xFFFFFF) >> shift
+		if l < 0 {
+			d = -d
+		}
+		dq[i] = min(max(d, minV), maxV)
+	}
+}
+
+func aboveMaskScalar(c []int32, thr int32, mask []uint64, start int) {
+	for i := start; i < len(c); i++ {
+		v := c[i]
+		if v < 0 {
+			v = -v
+		}
+		if v >= thr {
+			mask[i>>6] |= 1 << uint(i&63)
+		}
+	}
+}
