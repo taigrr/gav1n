@@ -378,7 +378,7 @@ func edgeUpsample(buf *[edgeLen]int32, numPx int, maxV int32) {
 	}
 }
 
-func directional[P pixel.Pixel](dst []P, stride, mode, w, h int, above, left []P, topLeft P, p *Params, bitDepth int) {
+func directionalScalar[P pixel.Pixel](dst []P, stride, mode, w, h int, above, left []P, topLeft P, p *Params, bitDepth int) {
 	pAngle := int(spec.Mode_To_Angle[mode]) + p.AngleDelta*spec.ANGLE_STEP
 	if pAngle == 90 {
 		for i := 0; i < h; i++ {

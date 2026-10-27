@@ -217,4 +217,14 @@ func BenchmarkCfl(b *testing.B) {
 			CflPredict(dst, 32, 32, 32, ac, 5, 10)
 		}
 	})
+	luma8 := toP[uint8](randEdge(r, 64*64, 8))
+	dst8 := make([]uint8, 32*32)
+	for _, sz := range []int{4, 8, 32} {
+		CflAC(ac, luma8, 64, sz, sz, 1, 1, 64, 64)
+		b.Run(fmt.Sprintf("Predict8/%dx%d", sz, sz), func(b *testing.B) {
+			for b.Loop() {
+				CflPredict(dst8, 32, sz, sz, ac, -7, 8)
+			}
+		})
+	}
 }

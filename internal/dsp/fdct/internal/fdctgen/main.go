@@ -145,7 +145,7 @@ func (s *ssa) expr(e string) string {
 		a, c := s.ref(m[3], i0), s.ref(m[7], i1)
 		w0, w1 := s.kname(m[1], m[2]), s.kname(m[5], m[6])
 		if s.vector {
-			return s.def(fmt.Sprintf("%s.Mul(%s).Add(%s.Mul(%s)).Add(rnd).ShiftAllRight(bit)", a, w0, c, w1))
+			return s.def(fmt.Sprintf("sra(%s.Mul(%s).Add(%s.Mul(%s)).Add(rnd), sh)", a, w0, c, w1))
 		}
 		return s.def(fmt.Sprintf("halfBtf(%s, %s, %s, %s, bit)", w0, a, w1, c))
 	}
@@ -233,8 +233,8 @@ func emitSSA(out *bytes.Buffer, f fn, vector bool) {
 	}
 	name := f.name
 	if vector {
-		fmt.Fprintf(out, "func %sV(t *[%d]vec, c *[64]int32, bit uint64) {\n", name, f.size)
-		out.WriteString("var zero vec\n_ = zero\nrnd := broadcast(int32(1) << (bit - 1))\n")
+		fmt.Fprintf(out, "func %sV(t *[%d]vec, k *kvec) {\n", name, f.size)
+		out.WriteString("var zero vec\n_ = zero\nrnd, sh := k.rnd, k.sh\n")
 	} else {
 		fmt.Fprintf(out, "func %s(t *[%d]int32, c *[64]int32, bit uint) {\n", name, f.size)
 	}
@@ -254,7 +254,11 @@ func emitSSA(out *bytes.Buffer, f fn, vector bool) {
 			continue
 		}
 		if vector {
-			fmt.Fprintf(out, "%s := broadcast(%s)\n", n, e)
+			v := "k.p[" + strings.TrimPrefix(k, "-") + "]"
+			if strings.HasPrefix(k, "-") {
+				v = "k.n[" + k[1:] + "]"
+			}
+			fmt.Fprintf(out, "%s := %s\n", n, v)
 		} else {
 			fmt.Fprintf(out, "%s := %s\n", n, e)
 		}

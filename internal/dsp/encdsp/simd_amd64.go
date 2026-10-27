@@ -33,3 +33,9 @@ func sq64(v archsimd.Int32x4) archsimd.Int64x2 {
 	hi := v.InterleaveHi(v)
 	return lo.MulWidenEven(lo).Add(hi.MulWidenEven(hi))
 }
+
+func sum4(v archsimd.Int32x4) int32 {
+	var a [4]int32
+	v.StoreArray(&a)
+	return a[0] + a[1] + a[2] + a[3]
+}

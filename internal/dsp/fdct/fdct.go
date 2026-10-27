@@ -222,6 +222,9 @@ func run1D(kind, log2n int, t []int32, c *[64]int32, bit uint) {
 // scale. Only the tw*th first entries of coeffs are written.
 func Forward(coeffs []int32, residual []int16, stride int, txSz, txType, bitDepth int) {
 	switch n := int(spec.Tx_Width[txSz]) * min(int(spec.Tx_Height[txSz]), 32); {
+	case n <= 16:
+		var buf [16]int32
+		forwardBuf(buf[:], coeffs, residual, stride, txSz, txType, bitDepth)
 	case n <= 64:
 		var buf [64]int32
 		forwardBuf(buf[:], coeffs, residual, stride, txSz, txType, bitDepth)

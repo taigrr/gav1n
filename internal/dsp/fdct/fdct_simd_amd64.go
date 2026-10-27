@@ -34,3 +34,16 @@ func transposeBlock(t []vec) {
 	}
 }
 func loadSliceV(s []int32) vec { return archsimd.LoadInt32x8(s) }
+
+type shiftArg = uint64
+
+func mkShift(n uint64) shiftArg { return n }
+func sra(v vec, s shiftArg) vec { return v.ShiftAllRight(s) }
+
+// forward4x4 is only used with 4 lanes.
+func forward4x4(*params, []int32, []int16, int) { panic("fdct: forward4x4 needs 4 lanes") }
+
+type shiftArgL = uint64
+
+func mkShiftL(n uint64) shiftArgL { return n }
+func sla(v vec, s shiftArgL) vec  { return v.ShiftAllLeft(s) }

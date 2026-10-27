@@ -29,3 +29,5 @@ func sq64(v archsimd.Int32x4) archsimd.Int64x2 {
 	h := v.HiToLo()
 	return v.MulWidenLo(v).Add(h.MulWidenLo(h))
 }
+
+func sum4(v archsimd.Int32x4) int32 { return v.ReduceSum() }
