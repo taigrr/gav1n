@@ -133,7 +133,11 @@ type frameEnc[P pixel.Pixel] struct {
 	segScr  *segScratch[P]
 	curSeg  int
 	noResid bool
-	curQM   []uint8
+	// fastTx: intra mode evaluation pass (one tx type, no RDOQ); the
+	// winner is recoded with the full search.
+	fastTx    bool
+	uvCandBuf []int
+	curQM     []uint8
 
 	// compound / inter-intra (compound.go, interintra.go)
 	cs compScratch[P]

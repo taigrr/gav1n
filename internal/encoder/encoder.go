@@ -245,6 +245,7 @@ func newCore[P pixel.Pixel](e *Encoder) *frameEnc[P] {
 		fe.spIntra.modePrune = max(fe.spIntra.modePrune, 4)
 		fe.spIntra.txDepth = max(fe.spIntra.txDepth, 1)
 	}
+	applySpeedOverrides(fe.spIntra, os.Getenv("GAV1N_SPI"))
 	fe.sp = fe.spInter
 	fe.threads = cfg.Threads
 	fe.tune = cfg.Tune

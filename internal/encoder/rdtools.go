@@ -86,7 +86,17 @@ func (fe *frameEnc[P]) pruneLuma(g *blockGeom, bsize int, cands []lumaCand, dept
 			cands[j], cands[j-1] = cands[j-1], cands[j]
 		}
 	}
-	return cands[:fe.sp.modePrune]
+	n := fe.sp.modePrune
+	if r := fe.sp.lumaPruneRatio; r > 0 {
+		lim := cands[0].score * int64(r) / 100
+		for k := 1; k < n; k++ {
+			if cands[k].score > lim {
+				n = k
+				break
+			}
+		}
+	}
+	return cands[:n]
 }
 
 // searchCflAlphas picks CfL alphas for U and V minimising prediction SSE.

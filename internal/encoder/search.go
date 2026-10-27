@@ -24,7 +24,13 @@ type speedCfg struct {
 	filterIntra      bool
 	lumaModes        []int
 	uvModes          []int
-	modePrune        int // keep this many luma modes after a SATD pre-pass (0 = all)
+	intraFastTx      bool // evaluate intra modes with one tx type and no RDOQ
+	intraFastKeep    int  // intra modes recoded with the full search after the fast pass
+	intraTxEst       int  // intra tx types: 1 = mode-implied type + one alternative (0 = all)
+	intraDepthBest   int  // search intra tx depths > 0 only for this many best depth-0 modes (0 = all)
+	lumaPruneRatio   int  // drop luma candidates whose SATD score exceeds the best by this percentage ratio (0 = off)
+	uvPrune          int  // keep this many uv modes after a SATD pre-pass (0 = all)
+	modePrune        int  // keep this many luma modes after a SATD pre-pass (0 = all)
 	rdoq             bool
 	noLoopFilter     bool
 	cdefSpeed        int
@@ -152,64 +158,8 @@ func speedPreset(speed int) *speedCfg {
 		s.subpelSteps = 1
 		s.compound = false
 	}
-	if v := os.Getenv("GAV1N_SP"); v != "" {
-		for _, kv := range strings.Split(v, ",") {
-			k, val, _ := strings.Cut(kv, "=")
-			n, _ := strconv.Atoi(val)
-			switch k {
-			case "rect":
-				s.rect = n != 0
-			case "txtypes":
-				s.txTypes = n
-			case "prune":
-				s.modePrune = n
-			case "txdepth":
-				s.txDepth = n
-			case "minb":
-				s.minBsize = n
-			case "uvall":
-				s.uvModes = append(append([]int(nil), allYModes...), spec.UV_CFL_PRED)
-			case "subpel":
-				s.subpelSteps = n
-			case "me":
-				s.meRange = n
-			case "intertx":
-				s.interTxSplit = n
-			case "intraprune":
-				s.intraPrune = n != 0
-			case "rectprune":
-				s.rectPrune = n != 0
-			case "skipsplit":
-				s.skipSplitIfSkip = n != 0
-			case "fastprune":
-				s.fastPrune = n != 0
-			case "txkeep":
-				s.txKeep = n
-			case "complast":
-				s.compoundLastOnly = n != 0
-			case "comptypes":
-				s.compTypes = n != 0
-			case "comppercand":
-				s.compPerCand = n != 0
-			case "interintra":
-				s.interIntra = n != 0
-			case "interp":
-				s.interpSearch = n != 0
-			case "latetx":
-				s.lateTxType = n != 0
-			case "late":
-				s.lateSubpel = n != 0
-			case "fullrd":
-				s.interFullRD = n
-			case "prunetx":
-				s.pruneTxZero = n != 0
-			case "lr":
-				s.noLR = n == 0
-			case "angles":
-				s.angles = n != 0
-			}
-		}
-	}
+	applyIntraSpeed(s, speed)
+	applySpeedOverrides(s, os.Getenv("GAV1N_SP"))
 	if speed >= 10 {
 		s.minBsize = spec.BLOCK_16X16
 		s.lumaModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.PAETH_PRED}
@@ -312,7 +262,10 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 
 	var types [16]int
 	nt := 0
-	if plane == 0 {
+	if plane == 0 && fe.fastTx && m != nil {
+		types[0] = fastIntraTxType(fe, b, txSz, m)
+		nt = 1
+	} else if plane == 0 {
 		if !fe.lossless && txTypeCoded(b, txSz) && fe.sp.txTypes > 0 && !fe.dctOnly {
 			set := getTxSet(txSz, b.isInter, b.reducedTxSet)
 			for t := 0; t < spec.TX_TYPES; t++ {
@@ -371,6 +324,9 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		}
 		nt = k
 	}
+	if k := fe.sp.intraTxEst; k > 0 && m != nil && plane == 0 && nt > k && !fe.lossless && !fe.fastTx {
+		nt = modeTxTypes(types[:nt], fe.chromaTxType(b, txSz, m.mode))
+	}
 	for ti, txType := range types[:nt] {
 		if ti > 0 && fe.sp.pruneTxZero && bestEob == 0 {
 			break
@@ -383,7 +339,7 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		}
 		scan := scanFor(txSz, txType)
 		rndDC, rndAC := 64, 48
-		if fe.sp.rdoq {
+		if fe.sp.rdoq && !(fe.fastTx) {
 			rndDC, rndAC = 64, 64
 		}
 		qm := fe.qmFor(plane, txSz, txType)
@@ -397,7 +353,7 @@ func (fe *frameEnc[P]) codeTx(g *blockGeom, b *blockCtx, plane, startX, startY, 
 		if eob == 0 {
 			continue
 		}
-		if fe.sp.rdoq && !fe.lossless {
+		if fe.sp.rdoq && !fe.lossless && !(fe.fastTx) {
 			eob = fe.optimizeTxb(fe.levelBuf[:n], coefs, scan, eob, txSz, txType, plane, dcQ, acQ)
 			if eob == 0 {
 				continue
@@ -570,6 +526,44 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 	var bestDist int64
 	bestRate := 0
 	var bestG blockGeom
+	evalLuma := func(m *intraMode, d int, palRate int) (int64, int, blockGeom) {
+		txSz := maxRect
+		if fe.lossless {
+			txSz = spec.TX_4X4
+		}
+		for i := 0; i < d; i++ {
+			txSz = int(spec.Split_Tx_Size[txSz])
+		}
+		s0.restore(fe)
+		cnt = fe.countSink()
+		cnt.symbol(m.mode, yCdf)
+		if bsize >= spec.BLOCK_8X8 && isDirectional(m.mode) {
+			cnt.symbol(m.angleDelta+spec.MAX_ANGLE_DELTA, fe.cdf.AngleDelta[m.mode-spec.V_PRED][:])
+		}
+		if fe.seq.filterIntra && m.mode == spec.DC_PRED && m.pal == nil && max(blockWidth(bsize), blockHeight(bsize)) <= 32 {
+			cnt.symbol(b2i(m.useFilterIntra), fe.cdf.FilterIntra[bsize][:])
+			if m.useFilterIntra {
+				cnt.symbol(m.filterIntraMode, fe.cdf.FilterIntraMode[:])
+			}
+		}
+		if fe.cfg.txModeSelect && bsize > spec.BLOCK_4X4 && !fe.lossless {
+			writeTxDepth(&cnt, &fe.cdf, bsize, txCtx, d)
+		}
+		bc := fe.blockCtxFor(&g, false, m.mode, m)
+		gg := g
+		dist, rate := fe.codeLuma(&gg, &bc, m, txSz)
+		return dist, rate + cnt.cost + palRate, gg
+	}
+	fe.fastTx = fe.sp.intraFastTx && len(cands)*(maxDepth+1) > 1
+	type fastCand struct {
+		j       int64
+		m       intraMode
+		d       int
+		palRate int
+	}
+	var top, depthTop [4]fastCand
+	nTop, nDT := 0, 0
+	keep := min(max(fe.sp.intraFastKeep, 1), len(top))
 	for _, cd := range cands {
 		m := cd.m
 		if cd.pal > 0 {
@@ -579,40 +573,74 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 		if m.mode == spec.DC_PRED {
 			palRate = fe.paletteYRate(r, c, bsize, m.pal)
 		}
-		for d := 0; d <= maxDepth; d++ {
-			txSz := maxRect
-			if fe.lossless {
-				txSz = spec.TX_4X4
-			}
-			for i := 0; i < d; i++ {
-				txSz = int(spec.Split_Tx_Size[txSz])
-			}
-			s0.restore(fe)
-			cnt = fe.countSink()
-			cnt.symbol(m.mode, yCdf)
-			if bsize >= spec.BLOCK_8X8 && isDirectional(m.mode) {
-				cnt.symbol(m.angleDelta+spec.MAX_ANGLE_DELTA, fe.cdf.AngleDelta[m.mode-spec.V_PRED][:])
-			}
-			if fe.seq.filterIntra && m.mode == spec.DC_PRED && m.pal == nil && max(blockWidth(bsize), blockHeight(bsize)) <= 32 {
-				cnt.symbol(b2i(m.useFilterIntra), fe.cdf.FilterIntra[bsize][:])
-				if m.useFilterIntra {
-					cnt.symbol(m.filterIntraMode, fe.cdf.FilterIntraMode[:])
+		fast := fe.fastTx
+		if m.pal != nil {
+			fe.fastTx = false
+		}
+		dMax := maxDepth
+		if fe.sp.intraDepthBest > 0 && m.pal == nil {
+			dMax = 0
+		}
+		for d := 0; d <= dMax; d++ {
+			dist, rate, gg := evalLuma(&m, d, palRate)
+			j := fe.rd(rate, dist)
+			if dMax == 0 && maxDepth > 0 && m.pal == nil {
+				nd := min(fe.sp.intraDepthBest, len(depthTop))
+				if nDT < nd || j < depthTop[nDT-1].j {
+					if nDT < nd {
+						nDT++
+					}
+					k := nDT - 1
+					for k > 0 && depthTop[k-1].j > j {
+						depthTop[k] = depthTop[k-1]
+						k--
+					}
+					depthTop[k] = fastCand{j, m, 0, palRate}
 				}
 			}
-			if fe.cfg.txModeSelect && bsize > spec.BLOCK_4X4 && !fe.lossless {
-				writeTxDepth(&cnt, &fe.cdf, bsize, txCtx, d)
+			if fe.fastTx {
+				if nTop < keep || j < top[nTop-1].j {
+					if nTop < keep {
+						nTop++
+					}
+					k := nTop - 1
+					for k > 0 && top[k-1].j > j {
+						top[k] = top[k-1]
+						k--
+					}
+					top[k] = fastCand{j, m, d, palRate}
+				}
+				continue
 			}
-			bc := fe.blockCtxFor(&g, false, m.mode, &m)
-			gg := g
-			dist, rate := fe.codeLuma(&gg, &bc, &m, txSz)
-			rate += cnt.cost + palRate
-			j := fe.rd(rate, dist)
 			if j < bestJ {
-				bestJ, best, bestDepth, bestTx, bestDist, bestRate, bestG = j, m, d, txSz, dist, rate, gg
+				bestJ, best, bestDepth, bestTx, bestDist, bestRate, bestG = j, m, d, intraTxSz(maxRect, d, fe.lossless), dist, rate, gg
 				if m.pal != nil {
 					best.pal = fe.keepLumaPalette(m.pal)
 				}
 				sb.save(fe, r, c, bsize, 1, true, s0)
+			}
+		}
+		fe.fastTx = fast
+	}
+	if fe.fastTx {
+		fe.fastTx = false
+		for _, fc := range top[:nTop] {
+			dist, rate, gg := evalLuma(&fc.m, fc.d, fc.palRate)
+			if j := fe.rd(rate, dist); j < bestJ {
+				bestJ, best, bestDepth, bestTx, bestDist, bestRate, bestG = j, fc.m, fc.d, intraTxSz(maxRect, fc.d, fe.lossless), dist, rate, gg
+				sb.save(fe, r, c, bsize, 1, true, s0)
+			}
+		}
+	}
+	fe.fastTx = false
+	for _, dc := range depthTop[:nDT] {
+		for d := 1; d <= maxDepth; d++ {
+			dist, rate, gg := evalLuma(&dc.m, d, dc.palRate)
+			if j := fe.rd(rate, dist); j < bestJ {
+				bestJ, best, bestDepth, bestTx, bestDist, bestRate, bestG = j, dc.m, d, intraTxSz(maxRect, d, fe.lossless), dist, rate, gg
+				sb.save(fe, r, c, bsize, 1, true, s0)
+			} else {
+				break
 			}
 		}
 	}
@@ -642,7 +670,7 @@ func (fe *frameEnc[P]) searchIntraBlock(r, c, bsize, depth int) int64 {
 		var cDist int64
 		cRate := 0
 		bc := fe.blockCtxFor(&g, false, blk.yMode, &best)
-		for _, uv := range fe.sp.uvModes {
+		for _, uv := range fe.uvCandidates(&g, uvCdf, cflOK) {
 			if uv == spec.UV_CFL_PRED && (!cflOK || !fe.sp.cfl) {
 				continue
 			}
@@ -782,6 +810,82 @@ func (fe *frameEnc[P]) setTxTypes(x4, y4, txSz, txType int) {
 		row := fe.txTypes[(y4+j)*fe.miCols:]
 		for i := 0; i < w4 && x4+i < fe.miCols; i++ {
 			row[x4+i] = uint8(txType)
+		}
+	}
+}
+
+// applySpeedOverrides applies "key=value,..." speed feature overrides
+// (GAV1N_SP / GAV1N_SPI debugging knobs).
+func applySpeedOverrides(s *speedCfg, v string) {
+	if v == "" {
+		return
+	}
+	for _, kv := range strings.Split(v, ",") {
+		k, val, _ := strings.Cut(kv, "=")
+		n, _ := strconv.Atoi(val)
+		switch k {
+		case "rect":
+			s.rect = n != 0
+		case "txtypes":
+			s.txTypes = n
+		case "prune":
+			s.modePrune = n
+		case "txdepth":
+			s.txDepth = n
+		case "minb":
+			s.minBsize = n
+		case "uvall":
+			s.uvModes = append(append([]int(nil), allYModes...), spec.UV_CFL_PRED)
+		case "subpel":
+			s.subpelSteps = n
+		case "me":
+			s.meRange = n
+		case "intertx":
+			s.interTxSplit = n
+		case "intraprune":
+			s.intraPrune = n != 0
+		case "rectprune":
+			s.rectPrune = n != 0
+		case "skipsplit":
+			s.skipSplitIfSkip = n != 0
+		case "fastprune":
+			s.fastPrune = n != 0
+		case "txkeep":
+			s.txKeep = n
+		case "complast":
+			s.compoundLastOnly = n != 0
+		case "comptypes":
+			s.compTypes = n != 0
+		case "comppercand":
+			s.compPerCand = n != 0
+		case "interintra":
+			s.interIntra = n != 0
+		case "interp":
+			s.interpSearch = n != 0
+		case "latetx":
+			s.lateTxType = n != 0
+		case "late":
+			s.lateSubpel = n != 0
+		case "fullrd":
+			s.interFullRD = n
+		case "prunetx":
+			s.pruneTxZero = n != 0
+		case "ifasttx":
+			s.intraFastTx = n != 0
+		case "ifastkeep":
+			s.intraFastKeep = n
+		case "itxest":
+			s.intraTxEst = n
+		case "idepthbest":
+			s.intraDepthBest = n
+		case "lumaratio":
+			s.lumaPruneRatio = n
+		case "uvprune":
+			s.uvPrune = n
+		case "lr":
+			s.noLR = n == 0
+		case "angles":
+			s.angles = n != 0
 		}
 	}
 }
