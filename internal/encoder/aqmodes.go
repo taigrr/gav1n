@@ -44,14 +44,14 @@ func (fe *frameEnc[P]) aqVariance(a *aqFrame) {
 	v, cols, _ := fe.var16()
 	mean := 0.0
 	for i := range v {
-		v[i] = math.Log2(1 + v[i])
+		v[i] = math.Log(1 + v[i])
 		mean += v[i]
 	}
 	mean /= float64(len(v))
 	ratios := [8]float64{0, 2.5, 2.0, 1.5, 1.25, 0.75}
 	base := fe.fp.baseQIdx
 	for s := 1; s <= 5; s++ {
-		a.setAltQ(s, qDeltaForRatio(base, ratios[s], fe.bitDepth), base)
+		a.setAltQ(s, qDeltaForRatio(base, math.Pow(ratios[s], 0.25), fe.bitDepth), base)
 	}
 	a.want = make([]uint8, fe.miRows*fe.miCols)
 	for r := 0; r < fe.miRows; r++ {
@@ -160,40 +160,49 @@ func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 	a.dqPresent, a.dqRes = true, 2
 	a.sbQ = make([]int, a.sbCols*a.sbRows)
 	sbPix := fe.sbSize4 * 4
-	var ti, td float64
-	for i := range t.intra {
-		ti += t.intra[i]
-		td += t.dep[i]
-	}
-	r0 := 1.0
-	if ti+td > 0 {
-		r0 = ti / (ti + td)
-	}
+	lrk := make([]float64, len(a.sbQ))
+	ok := make([]bool, len(a.sbQ))
+	var lsum, lw float64
 	for i := range a.sbQ {
 		y0, x0 := (i/a.sbCols)*sbPix, (i%a.sbCols)*sbPix
-		var si, sd float64
+		var li, lm, wsum float64
 		for r := y0 / t.bs; r < min((y0+sbPix+t.bs-1)/t.bs, t.rows); r++ {
 			for c := x0 / t.bs; c < min((x0+sbPix+t.bs-1)/t.bs, t.cols); c++ {
-				si += t.intra[r*t.cols+c]
-				sd += t.dep[r*t.cols+c]
+				k := r*t.cols + c
+				ic := max(t.intra[k], 1)
+				w := max(t.inter[k], 1)
+				li += math.Log(ic) * w
+				lm += math.Log(ic+t.dep[k]) * w
+				wsum += w
 			}
 		}
+		if wsum > 0 {
+			lrk[i], ok[i] = (li-lm)/wsum, true
+			lsum += lrk[i] * wsum
+			lw += wsum
+		}
+	}
+	lr0 := 0.0
+	if lw > 0 {
+		lr0 = lsum / lw
+	}
+	for i := range a.sbQ {
 		q := base
-		if si > 0 {
-			beta := r0 / (si / (si + sd))
+		if ok[i] {
+			beta := math.Exp(lr0 - lrk[i])
 			cur := float64(spec.Dc_Qlookup[bd][base])
 			newq := math.Round(cur / math.Sqrt(beta))
 			if newq < cur {
-				for q > 1 && float64(spec.Dc_Qlookup[bd][q]) > newq {
+				for q > 0 && float64(spec.Dc_Qlookup[bd][q]) > newq {
 					q--
 				}
-			} else {
+			} else if newq > cur {
 				for q < 255 && float64(spec.Dc_Qlookup[bd][q]) < newq {
 					q++
 				}
 			}
 		}
-		off := min(max(q-base, -35), 35)
+		off := min(max((q-base)/2, -35), 35)
 		off = int(math.Round(float64(off)/4)) * 4
 		q = base + off
 		for q < 1 {
@@ -277,3 +286,7 @@ func (fe *frameEnc[P]) aqTest(a *aqFrame) {
 		}
 	}
 }
+
+// Quantizer matrix levels: qindex 0 maps to qmFirst, 255 to qmLast (15 is
+// flat).
+const qmFirst, qmLast = 8, 15

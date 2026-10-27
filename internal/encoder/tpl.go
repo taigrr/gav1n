@@ -26,6 +26,7 @@ type tplResult struct {
 type tplMap struct {
 	bs, cols, rows int
 	intra, dep     []float64
+	inter          []float64
 }
 
 const tplBlock = 16
@@ -151,7 +152,7 @@ func tplAnalysis(sc *srcCache, frames []*Picture, order []tplFrame, w, h, bitDep
 		if fast {
 			fb = 2 * bs
 		}
-		res.maps = append(res.maps, &tplMap{bs: fb, cols: cols, rows: rows, intra: stats[i].intra, dep: stats[i].dep})
+		res.maps = append(res.maps, &tplMap{bs: fb, cols: cols, rows: rows, intra: stats[i].intra, dep: stats[i].dep, inter: stats[i].inter})
 		target := baseStep * math.Sqrt(r0)
 		q := baseQ
 		for q > 1 && float64(spec.Ac_Qlookup[bdIdx][q-1]) >= target {

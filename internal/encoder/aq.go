@@ -87,7 +87,7 @@ func qDeltaForRatio(base int, ratio float64, bitDepth int) int {
 func (fe *frameEnc[P]) setupAQ(fp *frameParams) {
 	fp.aq = nil
 	p := &fp.aqp
-	if fp.codedLossless || fp.baseQIdx == 0 || (p.mode == AQNone && !p.qm) {
+	if fp.codedLossless || fp.baseQIdx == 0 || fp.superresDenom != 0 || (p.mode == AQNone && !p.qm) {
 		return
 	}
 	a := &aqFrame{miCols: fe.miCols, miRows: fe.miRows}
@@ -100,7 +100,11 @@ func (fe *frameEnc[P]) setupAQ(fp *frameParams) {
 	inherit := false
 	switch p.mode {
 	case AQVariance:
-		fe.aqVariance(a)
+		if p.kind == rcKey || p.kind == rcAltref || p.kind == rcGolden {
+			fe.aqVariance(a)
+		} else {
+			inherit = true
+		}
 	case AQComplexity:
 		if p.kind == rcKey || p.kind == rcAltref || p.kind == rcGolden {
 			fe.aqComplexity(a)
@@ -110,12 +114,14 @@ func (fe *frameEnc[P]) setupAQ(fp *frameParams) {
 	case AQCyclic:
 		fe.aqCyclic(a)
 	case AQDeltaQ:
-		fe.aqTPL(a)
+		if p.kind == rcKey || p.kind == rcAltref {
+			fe.aqTPL(a)
+		}
 	case aqTestSeg, aqTestLossless, aqTestFeatures, aqTestDelta:
 		fe.aqTest(a)
 	}
 	if p.qm {
-		lvl := 5 + fp.baseQIdx*5/256
+		lvl := qmFirst + fp.baseQIdx*(qmLast+1-qmFirst)/256
 		a.qm, a.qmY, a.qmU, a.qmV = true, lvl, lvl, lvl
 	}
 	if a.dqPresent && p.deltaLF > 0 && a.sbLF == nil {
@@ -164,6 +170,9 @@ func (fe *frameEnc[P]) aqSegFinish(a *aqFrame, fp *frameParams, inherit bool) {
 		}
 	}
 	a.updateMap, a.temporal, a.updateData = true, false, true
+	if ref != nil && len(ref.segMap) != fe.miRows*fe.miCols {
+		ref = nil
+	}
 	if ref != nil && ref.enabled && ref.segMap != nil {
 		a.prev = ref.segMap
 		a.updateData = ref.feat != a.feat || ref.data != a.data
