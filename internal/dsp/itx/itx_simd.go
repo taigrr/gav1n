@@ -14,6 +14,10 @@ func inverse2DSIMD(res, coeffs []int32, txSz, rk, ck, bitDepth int) bool {
 	if !simdEnabled || bitDepth > 10 {
 		return false
 	}
+	if lanes == 4 {
+		inverse2D4(res, coeffs, txSz, rk, ck, bitDepth)
+		return true
+	}
 	log2W := int(spec.Tx_Width_Log2[txSz])
 	log2H := int(spec.Tx_Height_Log2[txSz])
 	w, h := 1<<log2W, 1<<log2H

@@ -43,6 +43,9 @@ func hBlock[P pixel.Pixel](d []int32, dStride int, s []P, sStride, w, h int, f *
 	n := w + 7
 	switch src := any(s).(type) {
 	case []uint8:
+		if hBlockU8(d, dStride, src, sStride, w, h, f, r0, r2) {
+			return
+		}
 		for r := range h {
 			sr := src[r*sStride : r*sStride+n]
 			if k := widenU8(row[:n], sr, 0); k < n {
@@ -70,7 +73,7 @@ func hFilter2(out, row []int32, f *[8]int16, r0, r2 int) {
 		return
 	}
 	bias2 := archsimd.BroadcastInt32x4(int32(1) << r2 >> 1)
-	sh2 := uint64(r2)
+	sh2 := mkShift(uint64(r2))
 	k0 := archsimd.BroadcastInt32x4(int32(f[0]))
 	k1 := archsimd.BroadcastInt32x4(int32(f[1]))
 	k2 := archsimd.BroadcastInt32x4(int32(f[2]))
@@ -80,7 +83,7 @@ func hFilter2(out, row []int32, f *[8]int16, r0, r2 int) {
 	k6 := archsimd.BroadcastInt32x4(int32(f[6]))
 	k7 := archsimd.BroadcastInt32x4(int32(f[7]))
 	bias := archsimd.BroadcastInt32x4(int32(1) << (r0 - 1))
-	sh := uint64(r0)
+	sh := mkShift(uint64(r0))
 	c := 0
 	for ; c+4 <= w; c += 4 {
 		s := row[c : c+11 : c+11]
@@ -92,7 +95,7 @@ func hFilter2(out, row []int32, f *[8]int16, r0, r2 int) {
 		acc = acc.Add(archsimd.LoadInt32x4(s[5:9]).Mul(k5))
 		acc = acc.Add(archsimd.LoadInt32x4(s[6:10]).Mul(k6))
 		acc = acc.Add(archsimd.LoadInt32x4(s[7:11]).Mul(k7))
-		acc.Add(bias).ShiftAllRight(sh).Add(bias2).ShiftAllRight(sh2).Store(out[c : c+4])
+		sra(sra(acc.Add(bias), sh).Add(bias2), sh2).Store(out[c : c+4])
 	}
 	if c < w {
 		hFilterScalar(out[c:], row[c:], f, r0, r2)
@@ -113,7 +116,7 @@ func vFilter(dst []int32, dstStride int, inter []int32, w, h int, f *[8]int16, r
 	k6 := archsimd.BroadcastInt32x4(int32(f[6]))
 	k7 := archsimd.BroadcastInt32x4(int32(f[7]))
 	bias := archsimd.BroadcastInt32x4(int32(1) << (r1 - 1))
-	sh := uint64(r1)
+	sh := mkShift(uint64(r1))
 	tail := w &^ 3
 	for r := range h {
 		base := r * w
@@ -135,7 +138,7 @@ func vFilter(dst []int32, dstStride int, inter []int32, w, h int, f *[8]int16, r
 			acc = acc.Add(archsimd.LoadInt32x4(inter[o : o+4]).Mul(k6))
 			o += w
 			acc = acc.Add(archsimd.LoadInt32x4(inter[o : o+4]).Mul(k7))
-			acc.Add(bias).ShiftAllRight(sh).Store(d[c : c+4])
+			sra(acc.Add(bias), sh).Store(d[c : c+4])
 		}
 		for c := tail; c < w; c++ {
 			var sum int32

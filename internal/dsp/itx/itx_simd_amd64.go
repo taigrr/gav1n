@@ -2,7 +2,11 @@
 
 package itx
 
-import "simd/archsimd"
+import (
+	"simd/archsimd"
+
+	"github.com/taigrr/gav1n/internal/pixel"
+)
 
 type vec = archsimd.Int32x8
 
@@ -54,3 +58,11 @@ func runVKernel(kind, log2 int, t *[64]vec, lo, hi vec) {
 		}
 	}
 }
+
+func inverse2D4([]int32, []int32, int, int, int, int) { panic("itx: inverse2D4 needs 4 lanes") }
+
+func addResidualSIMD[P pixel.Pixel](dst []P, stride int, res []int32, w, h int, flipUD bool, bitDepth int) bool {
+	return false
+}
+
+func dcAddSIMD[P pixel.Pixel](dst []P, stride, w, h, dc, bitDepth int) bool { return false }

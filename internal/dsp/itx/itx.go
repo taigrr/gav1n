@@ -135,6 +135,9 @@ func dcOnly[P pixel.Pixel](dst []P, stride int, coeffs []int32, txSz, bitDepth i
 	if dc == 0 {
 		return
 	}
+	if dcAddSIMD(dst, stride, w, h, dc, bitDepth) {
+		return
+	}
 	pmax := 1<<bitDepth - 1
 	for y := range h {
 		row := dst[y*stride : y*stride+w]
@@ -145,6 +148,9 @@ func dcOnly[P pixel.Pixel](dst []P, stride int, coeffs []int32, txSz, bitDepth i
 }
 
 func addResidual[P pixel.Pixel](dst []P, stride int, res []int32, w, h int, flipUD, flipLR bool, bitDepth int) {
+	if !flipLR && addResidualSIMD(dst, stride, res, w, h, flipUD, bitDepth) {
+		return
+	}
 	pmax := 1<<bitDepth - 1
 	for i := range h {
 		yy := i

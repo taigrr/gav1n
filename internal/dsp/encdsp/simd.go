@@ -11,17 +11,6 @@ type (
 	i32x4 = archsimd.Int32x4
 )
 
-// ld8 loads at least 8 bytes starting at s[o]; only the low 8 lanes are
-// meaningful.
-func ld8(s []uint8, o int) u8x16 {
-	if o+16 <= len(s) {
-		return archsimd.LoadUint8x16(s[o : o+16])
-	}
-	var t [16]uint8
-	copy(t[:8], s[o:o+8])
-	return archsimd.LoadUint8x16Array(&t)
-}
-
 func sumU32(v archsimd.Uint32x4) int64 {
 	var t [4]uint32
 	v.StoreArray(&t)
@@ -51,6 +40,14 @@ func absDiffU16(a, b u16x8) u16x8 { return a.Max(b).Sub(a.Min(b)) }
 func sadTailU8(a []uint8, as int, b []uint8, bs, x0, w, h int) int64 {
 	if x0 >= w {
 		return 0
+	}
+	if w-x0 == 4 && h&1 == 0 {
+		var acc u16x8
+		for y := 0; y < h; y += 2 {
+			ao, bo := y*as+x0, y*bs+x0
+			acc = acc.Add(absDiffU8(ld4x2(a, ao, ao+as), ld4x2(b, bo, bo+bs)).ExtendLo8ToUint16())
+		}
+		return flushU16(acc)
 	}
 	return sadScalar(a[x0:], as, b[x0:], bs, w-x0, h)
 }
@@ -151,6 +148,22 @@ func sadx4U8(s []uint8, ss int, r *[4][]uint8, rs, w, h int) (out [4]int64) {
 		}
 		x += 8
 	}
+	if x < w && w-x == 4 && h&1 == 0 {
+		var c0, c1, c2, c3 u16x8
+		for y := 0; y < h; y += 2 {
+			so, o := y*ss+x, y*rs+x
+			vs := ld4x2(s, so, so+ss)
+			c0 = c0.Add(absDiffU8(vs, ld4x2(r0, o, o+rs)).ExtendLo8ToUint16())
+			c1 = c1.Add(absDiffU8(vs, ld4x2(r1, o, o+rs)).ExtendLo8ToUint16())
+			c2 = c2.Add(absDiffU8(vs, ld4x2(r2, o, o+rs)).ExtendLo8ToUint16())
+			c3 = c3.Add(absDiffU8(vs, ld4x2(r3, o, o+rs)).ExtendLo8ToUint16())
+		}
+		out[0] += flushU16(c0)
+		out[1] += flushU16(c1)
+		out[2] += flushU16(c2)
+		out[3] += flushU16(c3)
+		return out
+	}
 	if x < w {
 		for i := range r {
 			out[i] += sadScalar(s[x:], ss, r[i][x:], rs, w-x, h)
@@ -194,6 +207,11 @@ func diffU8x16(a []uint8, ao int, b []uint8, bo int) (lo, hi i16x8) {
 	return alo.ConvertToInt16().Sub(blo.ConvertToInt16()), ahi.ConvertToInt16().Sub(bhi.ConvertToInt16())
 }
 
+// diff4x2 returns a-b for 4 pixels at ao0 (lanes 0-3) and ao1 (lanes 4-7).
+func diff4x2(a []uint8, ao0, ao1 int, b []uint8, bo0, bo1 int) i16x8 {
+	return ld4x2(a, ao0, ao1).ExtendLo8ToUint16().ConvertToInt16().Sub(ld4x2(b, bo0, bo1).ExtendLo8ToUint16().ConvertToInt16())
+}
+
 func diffU8x8(a []uint8, ao int, b []uint8, bo int) i16x8 {
 	return ld8(a, ao).ExtendLo8ToUint16().ConvertToInt16().Sub(ld8(b, bo).ExtendLo8ToUint16().ConvertToInt16())
 }
@@ -226,6 +244,14 @@ func sseU8(a []uint8, as int, b []uint8, bs, w, h int) int64 {
 			tot += sumI32(acc)
 		}
 		x += 8
+	}
+	if x < w && w-x == 4 && h&1 == 0 {
+		var acc i32x4
+		for y := 0; y < h; y += 2 {
+			ao, bo := y*as+x, y*bs+x
+			acc = acc.Add(sqPairs(diff4x2(a, ao, ao+as, b, bo, bo+bs)))
+		}
+		return tot + sumI32(acc)
 	}
 	if x < w {
 		tot += sseScalar(a[x:], as, b[x:], bs, w-x, h)
@@ -281,6 +307,31 @@ func satd4x2(d0, d1, d2, d3 i16x8) i32x4 {
 }
 
 func satdU8(a []uint8, as int, b []uint8, bs, w, h int) int64 {
+	if w == 4 && h&3 == 0 {
+		// Lanes 0-3 hold rows y..y+3, lanes 4-7 rows y+4..y+7 (zero past h).
+		var acc i32x4
+		for y := 0; y < h; y += 8 {
+			var d [4]i16x8
+			for k := range 4 {
+				ao, bo := (y+k)*as, (y+k)*bs
+				if y+4 < h {
+					d[k] = diff4x2(a, ao, ao+4*as, b, bo, bo+4*bs)
+				} else {
+					d[k] = diff4x2(a, ao, ao, b, bo, bo)
+				}
+			}
+			if y+4 < h {
+				acc = acc.Add(satd4x2(d[0], d[1], d[2], d[3]))
+			} else {
+				l0, _ := widenS16(d[0])
+				l1, _ := widenS16(d[1])
+				l2, _ := widenS16(d[2])
+				l3, _ := widenS16(d[3])
+				acc = acc.Add(satd4x4(l0, l1, l2, l3))
+			}
+		}
+		return sumI32(acc)
+	}
 	if w&7 != 0 {
 		return satdScalar(a, as, b, bs, w, h)
 	}

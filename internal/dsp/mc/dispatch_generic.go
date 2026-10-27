@@ -23,3 +23,7 @@ func avgRow(out, a, b []int32, sh int, maxv int32) { avgRowScalar(out, a, b, sh,
 func distRow(out, a, b []int32, fwd, bck int32, sh int, maxv int32) {
 	distRowScalar(out, a, b, fwd, bck, sh, maxv)
 }
+
+func putSIMD[P pixel.Pixel](dst []P, dstStride int, pred []int32, predStride, w, h, bitDepth int) bool {
+	return false
+}

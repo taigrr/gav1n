@@ -25,6 +25,7 @@ type backend struct {
 	header   string
 	elem     string // element type
 	vector   bool
+	negShift bool   // NEON: shift right by a negated count vector (hoisted constant)
 	bcast    string // broadcast function for constants
 	needsCon map[int]bool
 }
@@ -81,6 +82,9 @@ func (e *emitter) sub(a, b string) string {
 
 func (e *emitter) round12(x string) string {
 	if e.be.vector {
+		if e.be.negShift {
+			return fmt.Sprintf("%s.Add(%s).Shift(%s)", x, e.con(2048), e.con(-12))
+		}
 		return fmt.Sprintf("%s.Add(%s).ShiftAllRight(12)", x, e.con(2048))
 	}
 	return fmt.Sprintf("(%s + 2048) >> 12", x)
@@ -560,7 +564,7 @@ func main() {
 	bes := []*backend{
 		{name: "", file: "kernels_gen.go", elem: "int",
 			header: "package itx\n\n"},
-		{name: "V4", file: "kernels_gen_arm64.go", elem: "archsimd.Int32x4", vector: true,
+		{name: "V4", file: "kernels_gen_arm64.go", elem: "archsimd.Int32x4", vector: true, negShift: true,
 			bcast:  "archsimd.BroadcastInt32x4",
 			header: "//go:build goexperiment.simd\n\npackage itx\n\nimport \"simd/archsimd\"\n\n"},
 		{name: "V8", file: "kernels_gen_amd64.go", elem: "archsimd.Int32x8", vector: true,

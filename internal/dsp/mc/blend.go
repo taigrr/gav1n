@@ -11,6 +11,9 @@ func storeRow[P pixel.Pixel](dst []P, src []int32) {
 // Put writes Clip1(pred) for a single (non-compound, non-interintra)
 // prediction. It is also used to clip obmcPred before OverlapBlend.
 func Put[P pixel.Pixel](dst []P, dstStride int, pred []int32, predStride, w, h, bitDepth int) {
+	if putSIMD(dst, dstStride, pred, predStride, w, h, bitDepth) {
+		return
+	}
 	maxv := int32(1)<<bitDepth - 1
 	for i := range h {
 		s := pred[i*predStride : i*predStride+w]

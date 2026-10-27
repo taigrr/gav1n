@@ -2,7 +2,11 @@
 
 package mc
 
-import "simd/archsimd"
+import (
+	"simd/archsimd"
+
+	"github.com/taigrr/gav1n/internal/pixel"
+)
 
 var simdOK = archsimd.X86.AVX2()
 
@@ -28,3 +32,16 @@ func widenU16(d []int32, s []uint16, sh uint) int {
 	}
 	return i
 }
+
+func putSIMD[P pixel.Pixel](dst []P, dstStride int, pred []int32, predStride, w, h, bitDepth int) bool {
+	return false
+}
+
+func hBlockU8(d []int32, dStride int, s []uint8, sStride, w, h int, f *[8]int16, r0, r2 int) bool {
+	return false
+}
+
+type shiftArg = uint64
+
+func mkShift(n uint64) shiftArg                           { return n }
+func sra(v archsimd.Int32x4, s shiftArg) archsimd.Int32x4 { return v.ShiftAllRight(s) }
