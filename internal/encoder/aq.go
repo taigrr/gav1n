@@ -56,9 +56,7 @@ func (e *Encoder) planAQ(fp *frameParams, kind rcFrameKind) {
 			e.aqs.cyclicPos = (e.aqs.cyclicPos + p.cyclicCount) % n
 		}
 	}
-	if p.mode == AQDeltaQ {
-		p.tpl = e.tplMapCur
-	}
+	p.tpl = e.tplMapCur
 	fp.aqp = p
 }
 

@@ -106,11 +106,48 @@ func (fe *frameEnc[P]) setBlockLambda(r, c, bsize int) {
 	base := fe.frameLambda
 	if fe.fp.aq != nil {
 		base = fe.setBlockQuant(r, c, bsize)
-		fe.lambda = base
 	}
+	if f := fe.tplRDScale(r, c, bsize); f != 1 {
+		base = max(int64(float64(base)*f+0.5), 1)
+	}
+	fe.lambda = base
 	if fe.tune != TuneSSIM || fe.ssim.factor == nil {
 		return
 	}
 	s := fe.ssim.scale(r, c, blockWidth(bsize)>>2, blockHeight(bsize)>>2)
 	fe.lambda = max(int64(float64(base)*s+0.5), 1)
+}
+
+// tplRDMode selects the TPL per-block rdmult scaling: 0 off, 1 libaom
+// av1_get_cb_rdmult (rk_block / rb_sb), 2 rk_block / rk_sb, 3 r0-relative
+// (rk_block / r0, clamped).
+var tplRDMode = envPct("GAV1N_TPLRD", 0)
+
+// tplRDScale returns the TPL lambda factor of a block.
+func (fe *frameEnc[P]) tplRDScale(r, c, bsize int) float64 {
+	t := fe.fp.aqp.tpl
+	if t == nil || tplRDMode == 0 || fe.fp.superresDenom != 0 {
+		return 1
+	}
+	x, y := c*4, r*4
+	rk, _, ok := t.rk(x, y, blockWidth(bsize), blockHeight(bsize))
+	if !ok {
+		return 1
+	}
+	sbPix := fe.sbSize4 * 4
+	sx, sy := x/sbPix*sbPix, y/sbPix*sbPix
+	rkSB, rbSB, ok := t.rk(sx, sy, sbPix, sbPix)
+	if !ok {
+		return 1
+	}
+	var f float64
+	switch tplRDMode {
+	case 1:
+		f = rk / rbSB
+	case 2:
+		f = rk / rkSB
+	default:
+		f = rk / t.r0
+	}
+	return min(max(f, 0.5), 1.5)
 }

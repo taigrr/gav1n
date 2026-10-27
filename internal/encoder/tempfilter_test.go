@@ -120,7 +120,7 @@ func TestTPLStaticBoost(t *testing.T) {
 			}
 			frames[i] = mkPic(l, w, h, rng, 2)
 		}
-		return tplAnalysis(nil, frames, order, w, h, 8, 128, 6)
+		return tplAnalysis(nil, frames, order, w, h, 8, 128, 6, 0)
 	}
 	st, mo := run(false), run(true)
 	t.Logf("static %v r0 %v", st.qDelta, st.r0)
@@ -176,6 +176,24 @@ func benchTF(b *testing.B, speed int) {
 func benchTPL(b *testing.B, speed int) {
 	frames := benchFrames(9, 640, 360)
 	for b.Loop() {
-		tplAnalysis(nil, frames, benchOrder, 640, 360, 8, 128, speed)
+		tplAnalysis(nil, frames, benchOrder, 640, 360, 8, 128, speed, 0)
+	}
+}
+
+func TestTPLThreadsDeterministic(t *testing.T) {
+	frames := benchFrames(9, 160, 96)
+	for _, speed := range []int{2, 6, 8} {
+		a := tplAnalysis(nil, frames, benchOrder, 160, 96, 8, 128, speed, 1)
+		b := tplAnalysis(nil, frames, benchOrder, 160, 96, 8, 128, speed, 7)
+		for i := range a.maps {
+			if a.r0[i] != b.r0[i] || a.qDelta[i] != b.qDelta[i] {
+				t.Fatalf("speed %d frame %d: r0 %v vs %v", speed, i, a.r0[i], b.r0[i])
+			}
+			for k := range a.maps[i].dep {
+				if a.maps[i].dep[k] != b.maps[i].dep[k] {
+					t.Fatalf("speed %d frame %d block %d differs", speed, i, k)
+				}
+			}
+		}
 	}
 }

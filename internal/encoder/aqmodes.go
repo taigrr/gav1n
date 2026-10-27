@@ -149,7 +149,8 @@ func (fe *frameEnc[P]) aqCyclic(a *aqFrame) {
 }
 
 // aqTPL derives per-superblock qindex from the TPL model like libaom's
-// objective delta q mode: beta = r0 / r_sb, step scaled by 1/sqrt(beta).
+// objective delta q mode (setup_delta_q): beta = r0 / rk_sb, quantizer
+// step scaled by 1/sqrt(beta).
 func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 	t := fe.fp.aqp.tpl
 	if t == nil {
@@ -160,36 +161,11 @@ func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 	a.dqPresent, a.dqRes = true, 2
 	a.sbQ = make([]int, a.sbCols*a.sbRows)
 	sbPix := fe.sbSize4 * 4
-	lrk := make([]float64, len(a.sbQ))
-	ok := make([]bool, len(a.sbQ))
-	var lsum, lw float64
 	for i := range a.sbQ {
 		y0, x0 := (i/a.sbCols)*sbPix, (i%a.sbCols)*sbPix
-		var li, lm, wsum float64
-		for r := y0 / t.bs; r < min((y0+sbPix+t.bs-1)/t.bs, t.rows); r++ {
-			for c := x0 / t.bs; c < min((x0+sbPix+t.bs-1)/t.bs, t.cols); c++ {
-				k := r*t.cols + c
-				ic := max(t.intra[k], 1)
-				w := max(t.inter[k], 1)
-				li += math.Log(ic) * w
-				lm += math.Log(ic+t.dep[k]) * w
-				wsum += w
-			}
-		}
-		if wsum > 0 {
-			lrk[i], ok[i] = (li-lm)/wsum, true
-			lsum += lrk[i] * wsum
-			lw += wsum
-		}
-	}
-	lr0 := 0.0
-	if lw > 0 {
-		lr0 = lsum / lw
-	}
-	for i := range a.sbQ {
 		q := base
-		if ok[i] {
-			beta := math.Exp(lr0 - lrk[i])
+		if rk, _, ok := t.rk(x0, y0, sbPix, sbPix); ok && rk > 0 {
+			beta := t.r0 / rk
 			cur := float64(spec.Dc_Qlookup[bd][base])
 			newq := math.Round(cur / math.Sqrt(beta))
 			if newq < cur {
@@ -202,7 +178,7 @@ func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 				}
 			}
 		}
-		off := min(max((q-base)/2, -35), 35)
+		off := min(max((q-base)*tplDQScale/100, -35), 35)
 		off = int(math.Round(float64(off)/4)) * 4
 		q = base + off
 		for q < 1 {
@@ -214,6 +190,8 @@ func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 		a.sbQ[i] = q
 	}
 }
+
+var tplDQScale = envPct("GAV1N_TPLDQ", 100)
 
 // aqTest builds deterministic syntax-exercising configurations.
 func (fe *frameEnc[P]) aqTest(a *aqFrame) {

@@ -341,7 +341,7 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 	var order []tplFrame
 	var steps []int
 	if withKey {
-		order = append(order, tplFrame{disp: 0, layer: 0})
+		order = append(order, tplFrame{disp: 0, layer: 0, q: e.layerQ(true, 0)})
 		steps = append(steps, -1)
 	}
 	for si, st := range plan {
@@ -349,27 +349,44 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 			continue
 		}
 		d := st.idx + 1
-		var past, fut = -1, -1
+		var past, fut []int
 		for _, c := range coded {
-			if c < d && (past < 0 || c > past) {
-				past = c
-			}
-			if c > d && (fut < 0 || c < fut) {
-				fut = c
+			if c < d {
+				past = append(past, c)
+			} else if c > d {
+				fut = append(fut, c)
 			}
 		}
+		sort.Sort(sort.Reverse(sort.IntSlice(past)))
+		sort.Ints(fut)
 		var refs []int
-		if past >= 0 {
-			refs = append(refs, past)
+		add := func(v int) {
+			for _, r := range refs {
+				if r == v {
+					return
+				}
+			}
+			refs = append(refs, v)
 		}
-		if fut >= 0 {
-			refs = append(refs, fut)
+		for i := 0; i < len(past) && i < tplPastRefs; i++ {
+			add(past[i])
 		}
-		order = append(order, tplFrame{disp: d, refs: refs, layer: st.layer})
+		if len(past) > 0 {
+			add(past[len(past)-1])
+		}
+		for i := 0; i < len(fut) && i < 2; i++ {
+			add(fut[i])
+		}
+		if len(fut) > 0 {
+			add(fut[len(fut)-1])
+		}
+		order = append(order, tplFrame{disp: d, refs: refs, layer: st.layer, q: e.layerQ(false, st.layer)})
 		steps = append(steps, si)
-		coded = append(coded, d)
+		if !(noLeafRefs && !st.hidden && st.layer >= 2 && e.gopSize() > 1) {
+			coded = append(coded, d)
+		}
 	}
-	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.baseQ(), e.cfg.Speed)
+	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.baseQ(), e.cfg.Speed, e.cfg.Threads)
 	e.tplActive = true
 	keyDelta := 0
 	for i, si := range steps {
@@ -918,3 +935,5 @@ func (e *Encoder) tfMaxLayer() int {
 	}
 	return n
 }
+
+var tplPastRefs = envPct("GAV1N_TPLPAST", 3)
