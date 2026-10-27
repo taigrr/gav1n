@@ -27,6 +27,9 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 	bestP := -1
 	splitSize := int(spec.Partition_Subsize[spec.PARTITION_SPLIT][bsize])
 	noneSkip, horzUseful, vertUseful := false, true, true
+	var noneSSE int64
+	var lastJ [4]int64
+	var noneBlk blockInfo
 	try := func(p int) {
 		if fe.numPlanes > 1 && spec.Subsampled_Size[spec.Partition_Subsize[p][bsize]][fe.subX][fe.subY] == spec.BLOCK_INVALID {
 			return
@@ -40,9 +43,11 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 			return
 		}
 		j += fe.evalPartition(r, c, bsize, p, half, hasRows, hasCols, depth+1, bestJ-j)
+		lastJ[p] = j
 		if p == spec.PARTITION_NONE && len(fe.blocks) > 0 {
-			noneSkip = fe.blocks[len(fe.blocks)-1].skip
-			if fe.sp.rectPrune {
+			noneBlk = fe.blocks[len(fe.blocks)-1]
+			noneSkip = noneBlk.skip
+			if fe.sp.rectPrune || fe.sp.partOrder {
 				x, y := c*4, r*4
 				bw, bh := blockWidth(bsize), blockHeight(bsize)
 				rp := &fe.rec[0]
@@ -52,6 +57,7 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 				top, bot := q(0, 0, bw, bh/2), q(0, bh/2, bw, bh/2)
 				left, right := q(0, 0, bw/2, bh), q(bw/2, 0, bw/2, bh)
 				ratio := func(a, b int64) bool { return a > 2*b+64 || b > 2*a+64 }
+				noneSSE = top + bot
 				horzUseful, vertUseful = ratio(top, bot), ratio(left, right)
 			}
 		}
@@ -62,6 +68,8 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 	}
 	canSplit := splitSize >= fe.sp.minBsize || bsize == spec.BLOCK_8X8 && fe.sp.minBsize <= spec.BLOCK_4X4
 	switch {
+	case hasRows && hasCols && fe.sp.partOrder:
+		fe.searchPartitionFast(r, c, bsize, try, canSplit, &partState{&bestP, &noneSkip, &horzUseful, &vertUseful, &noneSSE, &lastJ, &noneBlk})
 	case hasRows && hasCols:
 		if bsize <= fe.sp.maxBsize {
 			try(spec.PARTITION_NONE)

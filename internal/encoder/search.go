@@ -61,7 +61,20 @@ type speedCfg struct {
 	obmc             bool
 	localWarp        bool
 	warpRefine       bool
-	motionPrunePct   int // motion mode RD only if its luma pred SSE < pct% of the best
+	motionPrunePct   int  // motion mode RD only if its luma pred SSE < pct% of the best
+	candRatio        int  // full RD only for inter candidates whose model RD is within this percentage of the best (0 = off)
+	interpPrunePct   int  // interp filter trial only if its luma pred SSE < pct% of the winner's (0 = off)
+	refPrunePct      int  // motion search a reference only if its best fullpel MV-candidate SSE is within pct% of the best reference's (0 = off)
+	rectMinDiv       int  // with partOrder: rect only if the NONE luma SSE >= area * qstep^2 / div (0 = off)
+	rectSplitPct     int  // with partOrder: rect only if SPLIT's RD is within pct% of NONE's (0 = off)
+	intraPrunePct    int  // with intraPrune: skip intra when its simple-pred SSE exceeds the inter pred SSE by this percentage (min 100)
+	rectMotionPct    int  // with partOrder: rect only if per-half full-pel motion cuts the NONE pred SSE by > pct% (0 = off) ...
+	rectMotionMax    int  // ... for blocks up to this size
+	partOrder        bool // NONE -> SPLIT -> rect partition order with pruning (partprune.go)
+	rect8            int  // with partOrder: 8x4/4x8 partitions 0 always, 1 never, 2 residual-imbalance pruned
+	rectAfterSplit   int  // with partOrder, rect after a winning SPLIT: 0 never, 1 where children are unsplit, 2 always
+	skipSplitMax     int  // with partOrder: largest bsize whose SPLIT/rect is skipped when NONE is skip ...
+	skipSplitDiv     int  // ... and its luma SSE < area * qstep^2 / div (0 = off)
 }
 
 var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spec.D135_PRED, spec.D113_PRED,
@@ -135,6 +148,17 @@ func speedPreset(speed int) *speedCfg {
 		s.interTxSplit = 0
 		s.skipIntraIfSkip = true
 		s.skipDupNew = true
+		s.partOrder = true
+		s.rectAfterSplit = 1
+		s.rectSplitPct = 15
+		s.skipSplitMax = spec.BLOCK_32X32
+		s.skipSplitDiv = 128
+		s.fastPrune = true
+	}
+	if speed >= 7 {
+		s.interpPrunePct = 100
+		s.candRatio = 50
+		s.refPrunePct = 300
 	}
 	if speed >= 7 {
 		s.compTypes = false
@@ -870,6 +894,36 @@ func applySpeedOverrides(s *speedCfg, v string) {
 			s.uvPrune = n
 		case "lr":
 			s.noLR = n == 0
+		case "obmc":
+			s.obmc = n != 0
+		case "lwarp":
+			s.localWarp = n != 0
+		case "candratio":
+			s.candRatio = n
+		case "interpprune":
+			s.interpPrunePct = n
+		case "refprune":
+			s.refPrunePct = n
+		case "rectmindiv":
+			s.rectMinDiv = n
+		case "rectsplitpct":
+			s.rectSplitPct = n
+		case "intraprunepct":
+			s.intraPrunePct = n
+		case "rectmotion":
+			s.rectMotionPct = n
+		case "rectmotionmax":
+			s.rectMotionMax = n
+		case "porder":
+			s.partOrder = n != 0
+		case "rect8":
+			s.rect8 = n
+		case "rectsplit":
+			s.rectAfterSplit = n
+		case "skipsplitdiv":
+			s.skipSplitDiv = n
+		case "skipsplitmax":
+			s.skipSplitMax = n
 		case "angles":
 			s.angles = n != 0
 		}

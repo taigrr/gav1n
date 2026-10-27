@@ -25,7 +25,7 @@ func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
 	if fe.sp.skipIntraIfSkip && len(fe.blocks) > 0 && fe.blocks[len(fe.blocks)-1].skip {
 		return jInter
 	}
-	if fe.sp.intraPrune && fe.intraPredSSE(r, c, bsize) > fe.interPredSSE {
+	if fe.sp.intraPrune && fe.intraPredSSE(r, c, bsize)*100 > fe.interPredSSE*int64(max(fe.sp.intraPrunePct, 100)) {
 		return jInter
 	}
 	sB.save(fe, r, c, bsize, 7, true, sA)
@@ -249,10 +249,15 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	defer func() { fe.candBuf = cands[:0] }()
 	var meMv [spec.TOTAL_REFS_PER_FRAME]mv
 	var singleStack [spec.TOTAL_REFS_PER_FRAME]*mvStack
+	var refScore [spec.TOTAL_REFS_PER_FRAME]int64
+	var meDone [spec.TOTAL_REFS_PER_FRAME]bool
+	minScore := int64(math.MaxInt64)
+	px, py, pw, ph := fe.planeRegion(0, r, c, bsize)
 	for _, ref := range fe.activeRefs {
 		stp := fe.tmpStack()
 		fe.mvp.findMvStackFrom(&fe.nbScratch, [2]int{ref, spec.NONE}, stp)
 		refs := [2]int{ref, spec.NONE}
+		first := len(cands)
 		add := func(mode, idx int) {
 			cands = append(cands, interCand{mode: mode, refMvIdx: idx, refs: refs, st: stp,
 				m: [2]mv{predMvFor(stp, mode, idx, 0)}})
@@ -263,9 +268,27 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			add(spec.NEARMV, idx)
 		}
 		add(spec.GLOBALMV, 0)
+		singleStack[ref] = stp
+		if fe.sp.refPrunePct > 0 {
+			sc := int64(math.MaxInt64)
+			for i := first; i < len(cands); i++ {
+				if mvValid(cands[i].m[0]) {
+					sc = min(sc, fe.fullpelSSE(px, py, pw, ph, ref, cands[i].m[0]))
+				}
+			}
+			refScore[ref] = sc
+			minScore = min(minScore, sc)
+		}
+	}
+	for _, ref := range fe.activeRefs {
+		if fe.sp.refPrunePct > 0 && refScore[ref] > minScore && refScore[ref]*100 > minScore*int64(fe.sp.refPrunePct) {
+			continue
+		}
+		stp := singleStack[ref]
+		refs := [2]int{ref, spec.NONE}
 		me := fe.motionSearch(&g, ref, stp)
 		meMv[ref] = me
-		singleStack[ref] = stp
+		meDone[ref] = true
 		bestIdx, bestR := 0, math.MaxInt
 		for idx := 0; idx < 3 && (idx == 0 || stp.numMvFound > idx); idx++ {
 			p := predMvFor(stp, spec.NEWMV, idx, 0)
@@ -297,6 +320,9 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				add(spec.NEAREST_NEARESTMV, 0)
 				add(spec.NEAR_NEARMV, 1)
 				add(spec.GLOBAL_GLOBALMV, 0)
+				if !meDone[r0] || !meDone[r1] {
+					continue
+				}
 				bestIdx, bestR := 0, math.MaxInt
 				for idx := 0; idx < 2 && (idx == 0 || stp.numMvFound > idx+1); idx++ {
 					rr := fe.mvRate(meMv[r0], predMvFor(stp, spec.NEW_NEWMV, idx, 0)) +
@@ -376,6 +402,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		passes = append(passes, passSpec{filter: -1, motion: spec.LOCALWARP})
 	}
 	bestCand, bestCandCur, bestAny := -1, 0, -1
+	bestLumaSSE := int64(math.MaxInt64)
 	for pass, ps := range passes {
 		fe.dctOnly = (pass == 0 || ps.comp != 0) && fe.sp.lateTxType
 		list := cands
@@ -454,8 +481,13 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			if ps.motion != spec.SIMPLE && fe.blockSSE(&g, 1)*100 >= fe.interPredSSE*int64(fe.sp.motionPrunePct) {
 				continue
 			}
-			if l := fe.blockSSE(&g, 1); l < fe.interPredSSE {
-				fe.interPredSSE = l
+			lumaSSE := fe.blockSSE(&g, 1)
+			if pct := fe.sp.interpPrunePct; pct > 0 && pass > 0 && ps.comp == 0 && !ps.late && ps.motion == spec.SIMPLE &&
+				lumaSSE*100 >= bestLumaSSE*int64(pct) {
+				continue
+			}
+			if lumaSSE < fe.interPredSSE {
+				fe.interPredSSE = lumaSSE
 			}
 			// skip candidate: prediction only
 			cnt := fe.countSink()
@@ -502,6 +534,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 						blk.skip = false
 						blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 						bestJ, best = candBestJ, blk
+						bestLumaSSE = lumaSSE
 						if pass == 0 || ps.comp != 0 {
 							bestCand, bestAny = bestCandCur, bestCandCur
 						}
@@ -522,6 +555,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				fe.appendSkipTxbs(&g)
 				blk.txbStart, blk.txbEnd = txbStart, len(fe.txbs)
 				bestJ, best = jSkip, blk
+				bestLumaSSE = lumaSSE
 				if pass == 0 || ps.comp != 0 {
 					bestCand, bestAny = -1, bestCandCur
 				}
@@ -735,6 +769,9 @@ func (fe *frameEnc[P]) pruneInterCands(g *blockGeom, r, c, bsize int, cands []in
 	}
 	out := cands[:0]
 	for i := 0; i < len(sc) && i < k; i++ {
+		if r := fe.sp.candRatio; i > 0 && r > 0 && sc[i].j > sc[0].j+sc[0].j*int64(r)/100 {
+			break
+		}
 		out = append(out, sc[i].cd)
 	}
 	return out
