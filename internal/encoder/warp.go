@@ -53,8 +53,7 @@ func motionToolSpeed(s *speedCfg, speed int) {
 }
 
 // motionFlags returns is_motion_mode_switchable and allow_warped_motion.
-func motionFlags(speed int) (bool, bool) {
-	sp := speedPreset(speed)
+func motionFlagsOf(sp *speedCfg) (bool, bool) {
 	return sp.obmc || sp.localWarp, sp.localWarp
 }
 

@@ -4,9 +4,7 @@ package encoder
 import (
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
-	"strconv"
 	"time"
 
 	"github.com/taigrr/gav1n/internal/bitio"
@@ -118,6 +116,7 @@ type Encoder struct {
 	ext       encExt
 	rcs       rcState
 	svc       svcState
+	sp        *speedCfg // speed preset (encoder-level decisions)
 }
 
 type frameCore interface {
@@ -218,6 +217,8 @@ func New(cfg Config) (*Encoder, error) {
 	s.orderHint = true
 	s.refFrameMvs = true
 	sp := speedPreset(cfg.Speed)
+	applySpeedOverrides(sp, cfg.SpeedOverrides)
+	e.sp = sp
 	s.masked = sp.compound && sp.compTypes
 	s.jntComp = s.masked
 	s.interIntra = sp.interIntra
@@ -277,7 +278,9 @@ func newCore[P pixel.Pixel](e *Encoder, cfg *Config) *frameEnc[P] {
 		fe.spIntra.modePrune = max(fe.spIntra.modePrune, 4)
 		fe.spIntra.txDepth = max(fe.spIntra.txDepth, 1)
 	}
-	applySpeedOverrides(fe.spIntra, os.Getenv("GAV1N_SPI"))
+	applySpeedOverrides(fe.spInter, cfg.SpeedOverrides)
+	applySpeedOverrides(fe.spIntra, cfg.SpeedOverrides)
+	applySpeedOverrides(fe.spIntra, cfg.IntraSpeedOverrides)
 	fe.sp = fe.spInter
 	fe.threads = cfg.Threads
 	fe.tune = cfg.Tune
@@ -457,7 +460,7 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	}
 	t3 := time.Now()
 	defer func() {
-		if timing {
+		if debugTiming {
 			t4 := time.Now()
 			stageTimes[0] += t1.Sub(t0)
 			stageTimes[1] += t2.Sub(t1)
@@ -558,19 +561,13 @@ func tileGroups(fp *frameParams, tiles [][]byte, groups int) [][]byte {
 	return out
 }
 
-var timing = os.Getenv("GAV1N_TIMING") != ""
-
 // stageTimes accumulates search, deblock, cdef and pack time (debug).
 var stageTimes [8]time.Duration
 
-// StageTimes returns accumulated stage timings (GAV1N_TIMING debug).
+// StageTimes returns accumulated stage timings (GAV1N_TIMING with the
+// gav1ndebug build tag).
 func StageTimes() [8]time.Duration { return stageTimes }
 
 // autoTileRowThreads is the number of row threads each automatic tile is
 // sized for (row-MT supplies the remaining parallelism).
-var autoTileRowThreads = func() int {
-	if v, err := strconv.Atoi(os.Getenv("GAV1N_TILEROWTH")); err == nil && v > 0 {
-		return v
-	}
-	return 2
-}()
+var autoTileRowThreads = 2

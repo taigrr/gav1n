@@ -2,7 +2,6 @@ package encoder
 
 import (
 	"math"
-	"os"
 	"strconv"
 	"strings"
 
@@ -57,6 +56,23 @@ type speedCfg struct {
 	fastPrune        bool
 	gmSearch         int  // global motion: 0 off, 1..3 reference subsets
 	gmTrans          bool // also try TRANSLATION global motion
+	primaryRef       int  // primary_ref_frame choice: 0 always LAST, 1 newest same-layer reference
+	tplDQ            int  // TPL delta q offset scale in percent (AQDeltaQ)
+	tplRD            int  // TPL per-block lambda: 0 off, 1 rk/rb_sb (libaom), 2 rk/rk_sb, 3 rk/r0
+	tplPast          int  // nearest past references per TPL frame
+	noKeyTPL         bool // code key frames immediately (no TPL key delay)
+	noTF             bool // no temporal filtering of altrefs
+	noTPL            bool // no TPL model
+	tfStrength       int  // temporal filter strength
+	tfFrames         int  // temporal filter frames each side (0 = by speed)
+	tfLayer          int  // deepest hidden layer that is temporally filtered
+	frameThreads     int  // frames encoded concurrently (0 = automatic)
+	nRefs            int  // references searched per frame (0 = by speed)
+	interp           int  // frame interpolation filter (-1 = by speed)
+	tplScale         int  // TPL frame q delta scale in percent
+	keyTPLScale      int  // TPL key frame q delta scale in percent
+	lambdaLeafPct    int  // lambda scale of non-reference leaves
+	lambdaAnchorPct  int  // lambda scale of key frames and altrefs
 	gmRefine         int  // global motion refinement steps
 	gmMaxSegs        int  // max error blocks per warp error (0 = all)
 	obmc             bool
@@ -89,33 +105,45 @@ var allYModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.D45_PRED, spe
 	spec.D157_PRED, spec.D203_PRED, spec.D67_PRED, spec.SMOOTH_PRED, spec.SMOOTH_V_PRED, spec.SMOOTH_H_PRED, spec.PAETH_PRED}
 
 // speedTweak, when set (tests/experiments), adjusts every speed preset.
+// testSpeedOverrides (GAV1N_SP in tests) is applied like Config.SpeedOverrides.
+var testSpeedOverrides string
+
 var speedTweak func(*speedCfg)
 
 func speedPreset(speed int) *speedCfg {
 	s := &speedCfg{
-		gmTrans:      speed <= 2,
-		minBsize:     spec.BLOCK_4X4,
-		maxBsize:     spec.BLOCK_64X64,
-		rect:         true,
-		txTypes:      2,
-		txDepth:      2,
-		angles:       true,
-		cfl:          true,
-		filterIntra:  true,
-		lumaModes:    allYModes,
-		uvModes:      append(append([]int(nil), allYModes...), spec.UV_CFL_PRED),
-		rdoq:         true,
-		cdefSpeed:    speed,
-		noLR:         speed > lrMaxSpeed,
-		meRange:      16,
-		subpelSteps:  3,
-		interTxSplit: 1,
-		compound:     true,
-		compTypes:    true,
-		interIntra:   true,
-		compPerCand:  speed <= 4,
-		interpSearch: true,
-		rdBreak:      1,
+		gmTrans:         speed <= 2,
+		primaryRef:      1,
+		tplDQ:           100,
+		tplPast:         3,
+		tfStrength:      5,
+		interp:          -1,
+		tplScale:        40,
+		keyTPLScale:     100,
+		lambdaLeafPct:   130,
+		lambdaAnchorPct: 80,
+		minBsize:        spec.BLOCK_4X4,
+		maxBsize:        spec.BLOCK_64X64,
+		rect:            true,
+		txTypes:         2,
+		txDepth:         2,
+		angles:          true,
+		cfl:             true,
+		filterIntra:     true,
+		lumaModes:       allYModes,
+		uvModes:         append(append([]int(nil), allYModes...), spec.UV_CFL_PRED),
+		rdoq:            true,
+		cdefSpeed:       speed,
+		noLR:            speed > lrMaxSpeed,
+		meRange:         16,
+		subpelSteps:     3,
+		interTxSplit:    1,
+		compound:        true,
+		compTypes:       true,
+		interIntra:      true,
+		compPerCand:     speed <= 4,
+		interpSearch:    true,
+		rdBreak:         1,
 	}
 	switch {
 	case speed <= 1:
@@ -197,7 +225,7 @@ func speedPreset(speed int) *speedCfg {
 		s.compound = false
 	}
 	applyIntraSpeed(s, speed)
-	applySpeedOverrides(s, os.Getenv("GAV1N_SP"))
+	applySpeedOverrides(s, testSpeedOverrides)
 	if speed >= 10 {
 		s.minBsize = spec.BLOCK_16X16
 		s.lumaModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.PAETH_PRED}
@@ -212,12 +240,7 @@ func speedPreset(speed int) *speedCfg {
 
 // lambdaFor returns the fixed point (x16) Lagrangian multiplier for SSE in
 // native pixel units per bit.
-var lambdaScale = func() float64 {
-	if v, err := strconv.ParseFloat(os.Getenv("GAV1N_LAMBDA"), 64); err == nil {
-		return v
-	}
-	return 0.08
-}()
+var lambdaScale = 0.08
 
 func lambdaFor(qIdx, bitDepth int) int64 {
 	q := float64(spec.Ac_Qlookup[(bitDepth-8)>>1][qIdx])
@@ -848,6 +871,42 @@ func applySpeedOverrides(s *speedCfg, v string) {
 		k, val, _ := strings.Cut(kv, "=")
 		n, _ := strconv.Atoi(val)
 		switch k {
+		case "nokeytpl":
+			s.noKeyTPL = n != 0
+		case "notf":
+			s.noTF = n != 0
+		case "notpl":
+			s.noTPL = n != 0
+		case "tfstr":
+			s.tfStrength = n
+		case "tfframes":
+			s.tfFrames = n
+		case "tflayer":
+			s.tfLayer = n
+		case "framethreads":
+			s.frameThreads = n
+		case "nrefs":
+			s.nRefs = n
+		case "interpfilter":
+			s.interp = n
+		case "tplscale":
+			s.tplScale = n
+		case "keytplscale":
+			s.keyTPLScale = n
+		case "lamleaf":
+			s.lambdaLeafPct = n
+		case "lamanchor":
+			s.lambdaAnchorPct = n
+		case "gmtrans":
+			s.gmTrans = n != 0
+		case "primaryref":
+			s.primaryRef = n
+		case "tpldq":
+			s.tplDQ = n
+		case "tplrd":
+			s.tplRD = n
+		case "tplpast":
+			s.tplPast = n
 		case "rect":
 			s.rect = n != 0
 		case "txtypes":

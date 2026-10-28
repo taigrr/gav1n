@@ -124,7 +124,7 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 		}
 		out = append(out, p...)
 		g.lastKey = d
-		if e.gopSize() > 1 && e.cfg.QIndex > 0 && os.Getenv("GAV1N_NOKEYTPL") == "" {
+		if e.gopSize() > 1 && e.cfg.QIndex > 0 && !e.sp.noKeyTPL {
 			// delay the key frame so that TPL can size its quality
 			g.pendingKey = &queuedPic{pic: copyPicture(pic), pts: pts, disp: d}
 			return out, nil
@@ -358,22 +358,15 @@ func (e *Encoder) finishJobs(out []Packet, jobs []*frameJob, q []queuedPic) ([]P
 }
 
 func (e *Encoder) tfStrength() int {
-	if e.cfg.QIndex == 0 || os.Getenv("GAV1N_NOTF") != "" {
+	if e.cfg.QIndex == 0 || e.sp.noTF {
 		return 0
 	}
-	if v := os.Getenv("GAV1N_TFSTR"); v != "" {
-		n := 5
-		fmt.Sscanf(v, "%d", &n)
-		return n
-	}
-	return 5
+	return e.sp.tfStrength
 }
 
 func (e *Encoder) tfFrames() int {
-	if v := os.Getenv("GAV1N_TFFRAMES"); v != "" {
-		n := 2
-		fmt.Sscanf(v, "%d", &n)
-		return n
+	if e.sp.tfFrames > 0 {
+		return e.sp.tfFrames
 	}
 	if e.cfg.Speed >= 9 {
 		return 3
@@ -384,7 +377,7 @@ func (e *Encoder) tfFrames() int {
 // applyTPL runs the TPL model over the GOP (index 0 = previous anchor) and
 // stores per-step q deltas.
 func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []*Picture, withKey bool) int {
-	if os.Getenv("GAV1N_NOTPL") != "" {
+	if e.sp.noTPL {
 		return 0
 	}
 	g := &e.gop
@@ -420,7 +413,7 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 			}
 			refs = append(refs, v)
 		}
-		for i := 0; i < len(past) && i < tplPastRefs; i++ {
+		for i := 0; i < len(past) && i < e.sp.tplPast; i++ {
 			add(past[i])
 		}
 		if len(past) > 0 {
@@ -443,17 +436,17 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 	keyDelta := 0
 	for i, si := range steps {
 		if si < 0 {
-			keyDelta = res.qDelta[i] * keyTPLScale / 100
+			keyDelta = res.qDelta[i] * e.sp.keyTPLScale / 100
 			if i < len(res.maps) {
 				e.tplKeyMap = res.maps[i]
 			}
 			continue
 		}
-		plan[si].qDelta = res.qDelta[i] * tplScale / 100
+		plan[si].qDelta = res.qDelta[i] * e.sp.tplScale / 100
 		if i < len(res.maps) {
 			plan[si].tpl = res.maps[i]
 		}
-		if os.Getenv("GAV1N_TPLDBG") != "" {
+		if debugTPL {
 			fmt.Fprintf(os.Stderr, "tpl idx %d layer %d hidden %v dq %d r0 %.3f\n", plan[si].idx, plan[si].layer, plan[si].hidden, res.qDelta[i], res.r0[i])
 		}
 	}
@@ -547,8 +540,8 @@ func (e *Encoder) selectRefs(fp *frameParams, d int) {
 		wanted = []int{spec.LAST_FRAME, spec.GOLDEN_FRAME, spec.LAST2_FRAME, spec.LAST3_FRAME}
 	}
 	switch {
-	case nRefsOverride > 0:
-		wanted = wanted[:min(nRefsOverride, len(wanted))]
+	case e.sp.nRefs > 0:
+		wanted = wanted[:min(e.sp.nRefs, len(wanted))]
 	case e.cfg.Speed >= 10:
 		wanted = wanted[:2]
 	case e.cfg.Speed >= 9:
@@ -725,7 +718,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.primaryRef = 0
 		fp.highPrecMv = fp.baseQIdx < 128
 		fp.useRefMvs = e.seq.refFrameMvs
-		fp.motionSwitch, fp.allowWarped = motionFlags(e.cfg.Speed)
+		fp.motionSwitch, fp.allowWarped = motionFlagsOf(e.sp)
 		if !e.svc.active() {
 			e.selectRefs(fp, d)
 		}
@@ -762,13 +755,13 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	switch kind {
 	case rcLeaf:
-		fp.lambdaPct = lambdaLeafPct
+		fp.lambdaPct = e.sp.lambdaLeafPct
 	case rcKey, rcAltref:
-		fp.lambdaPct = lambdaAnchorPct
+		fp.lambdaPct = e.sp.lambdaAnchorPct
 	}
 	e.planAQ(fp, kind)
 	e.assignFrameID(fp)
-	if !key && !e.svc.active() && fp.primaryRef == 0 && primaryRefMode != 0 {
+	if !key && !e.svc.active() && fp.primaryRef == 0 && e.sp.primaryRef != 0 {
 		fp.primaryRef = e.pickPrimaryRef(fp, layer)
 	}
 	g.coded++
@@ -840,7 +833,7 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 	if e.rc != nil && !j.rcDone {
 		e.rc.finish(len(payload), j.show)
 	}
-	if os.Getenv("GAV1N_FRAMEDBG") != "" {
+	if debugFrames {
 		fmt.Fprintf(os.Stderr, "frame disp %d layer %d show %v q %d bytes %d lf %v cdef %d %d %v %v refs %v\n", j.d, j.layer, j.show, j.fp.baseQIdx, len(payload), j.fp.lfLevel, j.fp.cdefDamping, j.fp.cdefBits, j.fp.cdefY, j.fp.cdefUV, j.fp.refFrameIdx)
 	}
 	if j.key {
@@ -925,26 +918,12 @@ func (e *Encoder) emitShowExisting(j *frameJob) Packet {
 	return pk
 }
 
-var layerOffsets = func() [5]int {
-	o := [5]int{-30, -15, -5, 5, 10}
-	if v := os.Getenv("GAV1N_LAYERQ"); v != "" {
-		fmt.Sscanf(v, "%d,%d,%d,%d,%d", &o[0], &o[1], &o[2], &o[3], &o[4])
-	}
-	return o
-}()
-
-var interpDefault = func() int {
-	if v := os.Getenv("GAV1N_INTERP"); v != "" {
-		n := 0
-		fmt.Sscanf(v, "%d", &n)
-		return n
-	}
-	return spec.SWITCHABLE
-}()
+// layerOffsets are the per pyramid layer qindex offsets in percent.
+var layerOffsets = [5]int{-30, -15, -5, 5, 10}
 
 func (e *Encoder) interpFor() int {
-	if interpDefault != spec.SWITCHABLE {
-		return interpDefault
+	if e.sp.interp >= 0 {
+		return e.sp.interp
 	}
 	if e.cfg.Speed >= 8 {
 		return spec.EIGHTTAP
@@ -952,49 +931,14 @@ func (e *Encoder) interpFor() int {
 	return spec.SWITCHABLE
 }
 
-var tplScale = func() int {
-	if v := os.Getenv("GAV1N_TPLSCALE"); v != "" {
-		n := 100
-		fmt.Sscanf(v, "%d", &n)
-		return n
-	}
-	return 40
-}()
+// keyQPercent is the key frame qindex reduction in percent.
+var keyQPercent = 16
 
-var keyQPercent = func() int {
-	if v := os.Getenv("GAV1N_KEYQ"); v != "" {
-		n := 16
-		fmt.Sscanf(v, "%d", &n)
-		return n
-	}
-	return 16
-}()
+// goldenQPercent is the low-delay golden frame qindex reduction.
+var goldenQPercent = 12
 
-var keyTPLScale = func() int {
-	if v := os.Getenv("GAV1N_KEYTPLSCALE"); v != "" {
-		n := 100
-		fmt.Sscanf(v, "%d", &n)
-		return n
-	}
-	return 100
-}()
-
-var goldenQPercent = func() int {
-	if v := os.Getenv("GAV1N_GOLDENQ"); v != "" {
-		n := 12
-		fmt.Sscanf(v, "%d", &n)
-		return n
-	}
-	return 12
-}()
-
-var nRefsOverride = func() int {
-	n := 0
-	fmt.Sscanf(os.Getenv("GAV1N_NREFS"), "%d", &n)
-	return n
-}()
-
-var noLeafRefs = os.Getenv("GAV1N_LEAFREF") == ""
+// noLeafRefs makes hierarchical leaves non-reference frames.
+var noLeafRefs = true
 
 // frameThreads is the number of frames encoded concurrently.
 func (e *Encoder) frameThreads() int {
@@ -1005,10 +949,8 @@ func (e *Encoder) frameThreads() int {
 	if th <= 0 {
 		th = runtime.GOMAXPROCS(0)
 	}
-	if v := os.Getenv("GAV1N_FRAMETHREADS"); v != "" {
-		n := 1
-		fmt.Sscanf(v, "%d", &n)
-		return max(n, 1)
+	if e.sp.frameThreads > 0 {
+		return e.sp.frameThreads
 	}
 	return min(max(th/2, 1), 4)
 }
@@ -1063,22 +1005,9 @@ func (e *Encoder) runJobs(jobs []*frameJob) {
 	}
 }
 
-var lambdaLeafPct, lambdaAnchorPct = func() (int, int) {
-	l, a := 130, 80
-	fmt.Sscanf(os.Getenv("GAV1N_LAMLEAF"), "%d", &l)
-	fmt.Sscanf(os.Getenv("GAV1N_LAMANCHOR"), "%d", &a)
-	return l, a
-}()
-
 func (e *Encoder) tfMaxLayer() int {
-	n := 0
-	if v := os.Getenv("GAV1N_TFLAYER"); v != "" {
-		fmt.Sscanf(v, "%d", &n)
-	}
-	return n
+	return e.sp.tfLayer
 }
-
-var tplPastRefs = envPct("GAV1N_TPLPAST", 3)
 
 // workerThreads is the configured thread count (GOMAXPROCS when unset).
 func (e *Encoder) workerThreads() int {

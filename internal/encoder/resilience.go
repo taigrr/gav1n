@@ -39,6 +39,9 @@ type ToolConfig struct {
 	SuperresQThresh int
 	// NoIntraBC disables intra block copy on screen content key frames.
 	NoIntraBC bool
+	// SpeedOverrides / IntraSpeedOverrides adjust the speed preset
+	// ("key=value,..." as applySpeedOverrides parses; experiments only).
+	SpeedOverrides, IntraSpeedOverrides string
 	// Scalability selects a layered (SVC) structure (ScalabilityL1T2...).
 	Scalability int
 	// ResizeMode codes frames at a reduced size (references of other sizes

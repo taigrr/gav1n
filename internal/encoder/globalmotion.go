@@ -29,8 +29,6 @@ var gmUsed atomic.Int64
 // gmTransUsed counts references coded with TRANSLATION global motion.
 var gmTransUsed atomic.Int64
 
-var gmDebug = os.Getenv("GAV1N_GMDBG") != ""
-
 // gmTestOverride, when set (tests), forces the global motion of a reference.
 var gmTestOverride func(ref int) (typ int, params [6]int, ok bool)
 
@@ -213,7 +211,7 @@ func (fe *frameEnc[P]) estimateGm(src, ref []gmPlane[P], bsz, refName int, prev 
 	bestAdv := gmErrAdvTr
 	ctx := &gmErrCtx[P]{src: src[0], ref: ref[0], bitDepth: fe.bitDepth}
 	for _, typ := range [3]int{spec.TRANSLATION, spec.ROTZOOM, spec.AFFINE} {
-		if typ == spec.TRANSLATION && !(fe.sp.gmTrans || gmTranslation) {
+		if typ == spec.TRANSLATION && !fe.sp.gmTrans {
 			continue
 		}
 		model, inl, ok := gmRansac(typ, corr, uint64(refName*4+typ))
@@ -285,8 +283,3 @@ func (fe *frameEnc[P]) estimateGm(src, ref []gmPlane[P], bsz, refName int, prev 
 	}
 	return outTyp, outP
 }
-
-// gmTranslation forces TRANSLATION global motion candidates at every
-// speed (they measured slightly negative at speed 6, so presets only try
-// them at speed <= 2).
-var gmTranslation = envPct("GAV1N_GMTRANS", 0) != 0

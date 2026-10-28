@@ -115,7 +115,7 @@ func TestClip(t *testing.T) {
 		}
 	}
 	el := time.Since(start)
-	if timing {
+	if debugTiming {
 		st := StageTimes()
 		fmt.Printf("stages: search %v lf %v cdef %v pack %v tf/tpl %v\n", st[0], st[1], st[2], st[3], st[4])
 	}

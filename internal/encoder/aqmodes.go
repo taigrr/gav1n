@@ -178,7 +178,7 @@ func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 				}
 			}
 		}
-		off := min(max((q-base)*tplDQScale/100, -35), 35)
+		off := min(max((q-base)*fe.sp.tplDQ/100, -35), 35)
 		off = int(math.Round(float64(off)/4)) * 4
 		q = base + off
 		for q < 1 {
@@ -190,8 +190,6 @@ func (fe *frameEnc[P]) aqTPL(a *aqFrame) {
 		a.sbQ[i] = q
 	}
 }
-
-var tplDQScale = envPct("GAV1N_TPLDQ", 100)
 
 // aqTest builds deterministic syntax-exercising configurations.
 func (fe *frameEnc[P]) aqTest(a *aqFrame) {

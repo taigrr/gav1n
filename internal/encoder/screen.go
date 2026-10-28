@@ -1,18 +1,8 @@
 package encoder
 
-import "os"
-
 // screenMode overrides the screen content decision: 0 = auto, 1 = force
-// on, -1 = off (GAV1N_SCREEN=1/0).
-var screenMode = func() int {
-	switch os.Getenv("GAV1N_SCREEN") {
-	case "1":
-		return 1
-	case "0":
-		return -1
-	}
-	return 0
-}()
+// on, -1 = off (tests).
+var screenMode = 0
 
 const (
 	screenBlk         = 16

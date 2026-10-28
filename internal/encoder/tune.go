@@ -118,15 +118,10 @@ func (fe *frameEnc[P]) setBlockLambda(r, c, bsize int) {
 	fe.lambda = max(int64(float64(base)*s+0.5), 1)
 }
 
-// tplRDMode selects the TPL per-block rdmult scaling: 0 off, 1 libaom
-// av1_get_cb_rdmult (rk_block / rb_sb), 2 rk_block / rk_sb, 3 r0-relative
-// (rk_block / r0, clamped).
-var tplRDMode = envPct("GAV1N_TPLRD", 0)
-
 // tplRDScale returns the TPL lambda factor of a block.
 func (fe *frameEnc[P]) tplRDScale(r, c, bsize int) float64 {
 	t := fe.fp.aqp.tpl
-	if t == nil || tplRDMode == 0 || fe.fp.superresDenom != 0 {
+	if t == nil || fe.sp.tplRD == 0 || fe.fp.superresDenom != 0 {
 		return 1
 	}
 	x, y := c*4, r*4
@@ -141,7 +136,7 @@ func (fe *frameEnc[P]) tplRDScale(r, c, bsize int) float64 {
 		return 1
 	}
 	var f float64
-	switch tplRDMode {
+	switch fe.sp.tplRD {
 	case 1:
 		f = rk / rbSB
 	case 2:
