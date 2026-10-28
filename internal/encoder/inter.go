@@ -194,7 +194,7 @@ func (fe *frameEnc[P]) buildMvCosts() {
 				continue
 			}
 			s := fe.countSink()
-			writeMvComponent(&s, &fe.cdf, v, comp, fe.fp.highPrecMv, false, 0)
+			writeMvComponent(&s, &fe.cdf, v, comp, fe.fp.highPrecMv, fe.fp.forceIntMv, 0)
 			t[v+mvCostMax] = int32(s.cost)
 		}
 	}
@@ -208,7 +208,7 @@ func (fe *frameEnc[P]) mvRate(m, pred mv) int {
 	d := mv{m[0] - pred[0], m[1] - pred[1]}
 	if fe.mvCost[0] == nil || d[0] <= -mvCostMax || d[0] >= mvCostMax || d[1] <= -mvCostMax || d[1] >= mvCostMax {
 		s := fe.countSink()
-		writeMv(&s, &fe.cdf, d, fe.fp.highPrecMv, false, 0)
+		writeMv(&s, &fe.cdf, d, fe.fp.highPrecMv, fe.fp.forceIntMv, 0)
 		return s.cost
 	}
 	return int(fe.mvJointCost[mvJoint(d)] + fe.mvCost[0][int(d[0])+mvCostMax] + fe.mvCost[1][int(d[1])+mvCostMax])
@@ -295,6 +295,9 @@ func (fe *frameEnc[P]) motionSearch(g *blockGeom, refFrame int, st *mvStack) mv 
 
 // subpelRefine refines a full-pel motion vector to sub-pel precision.
 func (fe *frameEnc[P]) subpelRefine(g *blockGeom, refFrame int, st *mvStack, bestMv mv) mv {
+	if fe.fp.forceIntMv {
+		return bestMv
+	}
 	bw := blockWidth(g.miSize)
 	bh := blockHeight(g.miSize)
 	x, y := g.miCol*4, g.miRow*4
@@ -368,6 +371,9 @@ func (f *frameParams) interpFilterOr() int {
 }
 
 func (fe *frameEnc[P]) relDist(a, b int) int {
+	if !fe.seq.orderHint {
+		return 0
+	}
 	bitsN := fe.seq.orderHintBits
 	diff := a - b
 	m := 1 << uint(bitsN-1)
@@ -398,7 +404,7 @@ func (fe *frameEnc[P]) setupRefs(fp *frameParams, frameCDF *CDFContext) {
 		frameCDF.ResetCounts()
 	}
 	m := &fe.mvp
-	*m = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols, allowHP: fp.highPrecMv,
+	*m = mvPredFrame{grid: &fe.grid, miRows: fe.miRows, miCols: fe.miCols, allowHP: fp.highPrecMv, forceIntegerMv: fp.forceIntMv,
 		orderHint: fp.orderHint, orderHintBits: fe.seq.orderHintBits, enableOrderHint: fe.seq.orderHint}
 	for i := 0; i < spec.REFS_PER_FRAME; i++ {
 		ref := spec.LAST_FRAME + i

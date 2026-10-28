@@ -174,7 +174,7 @@ func (fe *frameEnc[P]) interModeRate(blk *blockInfo, st *mvStack, n *interNbr) i
 	for i := 0; i < 1+b2i(compound); i++ {
 		if getMode(blk.yMode, i) == spec.NEWMV {
 			p := predMvFor(st, blk.yMode, blk.refMvIdx, i)
-			writeMv(&s, &fe.cdf, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
+			writeMv(&s, &fe.cdf, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, fe.fp.forceIntMv, 0)
 		}
 	}
 	fe.writeInterIntra(&s, &fe.cdf, blk)
@@ -380,6 +380,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	type passSpec struct {
 		late   bool
 		filter int
+		dual   int // dual filter trial: 1 varies interp[0], 2 interp[1] of the winner
 		comp   int // 1: compound type search, 2: inter-intra search
 		motion int // motion mode trial of the winner (OBMC, LOCALWARP)
 	}
@@ -398,6 +399,11 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	}
 	if fe.fp.interpFilter == spec.SWITCHABLE && fe.sp.interpSearch && blockWidth(bsize)*blockHeight(bsize) >= fe.sp.interpMinPix {
 		passes = append(passes, passSpec{filter: spec.EIGHTTAP_SMOOTH}, passSpec{filter: spec.EIGHTTAP_SHARP})
+		if fe.seq.dualFilter && fe.sp.dualFilterSearch {
+			for _, f := range [3]int{spec.EIGHTTAP, spec.EIGHTTAP_SMOOTH, spec.EIGHTTAP_SHARP} {
+				passes = append(passes, passSpec{filter: f, dual: 1}, passSpec{filter: f, dual: 2})
+			}
+		}
 	}
 	if fe.fp.motionSwitch && fe.sp.obmc {
 		passes = append(passes, passSpec{filter: -1, motion: spec.OBMC})
@@ -411,6 +417,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		fe.dctOnly = (pass == 0 || ps.comp != 0) && fe.sp.lateTxType
 		list := cands
 		filter := ps.filter
+		filter2 := filter
 		var cmpOv compInfo
 		if ps.comp != 0 {
 			s0.restore(fe)
@@ -431,10 +438,21 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			if idx < 0 {
 				continue
 			}
-			if filter < 0 {
-				filter = best.interp[0]
-			} else if !fe.needsInterpFilter(&best) {
+			switch {
+			case filter < 0:
+				filter, filter2 = best.interp[0], best.interp[1]
+			case !fe.needsInterpFilter(&best):
 				continue
+			case ps.dual == 1:
+				filter2 = best.interp[1]
+				if filter == best.interp[0] {
+					continue
+				}
+			case ps.dual == 2:
+				filter, filter2 = best.interp[0], filter
+				if filter2 == best.interp[1] {
+					continue
+				}
 			}
 			list = cands[idx : idx+1]
 		}
@@ -458,7 +476,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			s0.restore(fe)
 			blk := blockInfo{miRow: r, miCol: c, miSize: bsize, isInter: true,
 				refFrame: cd.refs, yMode: cd.mode, refMvIdx: cd.refMvIdx,
-				interp: [2]int{filter, filter}}
+				interp: [2]int{filter, filter2}}
 			blk.mv = cd.m
 			blk.stack = cd.st
 			blk.cmp = cmpOv

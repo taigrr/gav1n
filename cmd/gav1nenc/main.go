@@ -74,6 +74,8 @@ func main() {
 	tileHeights := flag.String("tile-height", "", "comma separated tile heights in superblocks")
 	tileGroups := flag.Int("num-tile-groups", 0, "tile group OBUs per frame")
 	frameIDs := flag.Bool("frame-ids", false, "signal frame id numbers")
+	sbSize := flag.Int("sb-size", 64, "superblock size: 64 or 128")
+	fwdKF := flag.Bool("enable-fwd-kf", false, "forward key frames")
 	annexb := flag.Bool("annexb", false, "write an Annex B bitstream (length-delimited temporal units, no IVF)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
@@ -143,6 +145,7 @@ func main() {
 	}
 	opts.Level, opts.HighTier, opts.DisplayDelay = *level, *highTier, *displayDelay
 	opts.TileColsLog2, opts.TileRowsLog2, opts.TileGroups, opts.FrameIDs = *tileCols, *tileRows, *tileGroups, *frameIDs
+	opts.Superblock128, opts.ForwardKeyframes = *sbSize == 128, *fwdKF
 	parseList := func(s string) []int {
 		var out []int
 		for _, f := range strings.Split(s, ",") {

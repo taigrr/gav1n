@@ -67,14 +67,14 @@ func (fe *frameEnc[P]) motionSymFor(blk *blockInfo) int {
 	if blk.skipMode || !fp.motionSwitch || min(blockWidth(blk.miSize), blockHeight(blk.miSize)) < 8 {
 		return motionSymNone
 	}
-	if isGlobalMode(blk.yMode) && fe.mvp.gmType(blk.refFrame[0]) > spec.TRANSLATION {
+	if !fp.forceIntMv && isGlobalMode(blk.yMode) && fe.mvp.gmType(blk.refFrame[0]) > spec.TRANSLATION {
 		return motionSymNone
 	}
 	if blk.refFrame[1] != spec.NONE || blk.cmp.ii || !fe.mvp.hasOverlappableCandidates(blk.miRow, blk.miCol, blk.miSize) {
 		return motionSymNone
 	}
 	fe.mvp.findWarpSamples(blk.miRow, blk.miCol, blk.miSize, blk.refFrame[0], blk.mv[0], &fe.mt.ws)
-	if fe.mt.ws.numSamples == 0 || !fp.allowWarped || fp.errorRes || fe.refScaled(blk.refFrame[0]) {
+	if fp.forceIntMv || fe.mt.ws.numSamples == 0 || !fp.allowWarped || fp.errorRes || fe.refScaled(blk.refFrame[0]) {
 		return motionSymObmc
 	}
 	return motionSymFull

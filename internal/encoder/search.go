@@ -57,10 +57,6 @@ type speedCfg struct {
 	fastPrune        bool
 	gmSearch         int  // global motion: 0 off, 1..3 reference subsets
 	gmTrans          bool // also try TRANSLATION global motion
-	primaryRef       int  // primary_ref_frame choice: 0 always LAST, 1 newest same-layer reference
-	tplDQ            int  // TPL delta q offset scale in percent (AQDeltaQ)
-	tplRD            int  // TPL per-block lambda: 0 off, 1 rk/rb_sb (libaom), 2 rk/rk_sb, 3 rk/r0
-	tplPast          int  // nearest past references per TPL frame
 	gmRefine         int  // global motion refinement steps
 	gmMaxSegs        int  // max error blocks per warp error (0 = all)
 	obmc             bool
@@ -79,6 +75,9 @@ type speedCfg struct {
 	skipResDiv       int  // code no residual when the pred SSE < area*qstep^2/div (0 = off)
 	fullRDSmall      int  // interFullRD for blocks of <= 64 pixels (0 = same)
 	interpMinPix     int  // switchable interp filter trials only for blocks of >= this many pixels
+	txModeLargest    bool // inter frames: TX_MODE_LARGEST when no tx size search is done
+	reducedTxSet     bool // reduced_tx_set
+	dualFilterSearch bool // enable_dual_filter with per-direction interp filter trials
 	partOrder        bool // NONE -> SPLIT -> rect partition order with pruning (partprune.go)
 	rect8            int  // with partOrder: 8x4/4x8 partitions 0 always, 1 never, 2 residual-imbalance pruned
 	rectAfterSplit   int  // with partOrder, rect after a winning SPLIT: 0 never, 1 where children are unsplit, 2 always
@@ -95,9 +94,6 @@ var speedTweak func(*speedCfg)
 func speedPreset(speed int) *speedCfg {
 	s := &speedCfg{
 		gmTrans:      speed <= 2,
-		primaryRef:   1,
-		tplDQ:        100,
-		tplPast:      3,
 		minBsize:     spec.BLOCK_4X4,
 		maxBsize:     spec.BLOCK_64X64,
 		rect:         true,
@@ -163,6 +159,8 @@ func speedPreset(speed int) *speedCfg {
 		s.skipIntraIfSkip = true
 		s.skipDupNew = true
 		s.partOrder = true
+		s.txModeLargest = true
+		s.reducedTxSet = true
 		s.rectAfterSplit = 1
 		s.rectSplitPct = 15
 		s.skipSplitMax = spec.BLOCK_32X32
@@ -850,16 +848,6 @@ func applySpeedOverrides(s *speedCfg, v string) {
 		k, val, _ := strings.Cut(kv, "=")
 		n, _ := strconv.Atoi(val)
 		switch k {
-		case "gmtrans":
-			s.gmTrans = n != 0
-		case "primaryref":
-			s.primaryRef = n
-		case "tpldq":
-			s.tplDQ = n
-		case "tplrd":
-			s.tplRD = n
-		case "tplpast":
-			s.tplPast = n
 		case "rect":
 			s.rect = n != 0
 		case "txtypes":
@@ -948,6 +936,12 @@ func applySpeedOverrides(s *speedCfg, v string) {
 			s.fullRDSmall = n
 		case "interpmin":
 			s.interpMinPix = n
+		case "txlargest":
+			s.txModeLargest = n != 0
+		case "reducedtx":
+			s.reducedTxSet = n != 0
+		case "dualfilter":
+			s.dualFilterSearch = n != 0
 		case "porder":
 			s.partOrder = n != 0
 		case "rect8":

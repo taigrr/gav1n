@@ -46,6 +46,20 @@ type ToolConfig struct {
 	// inter frames, ResizeKFDenom for key frames), 2 random per frame
 	// (testing), 3 dynamic (rate control driven, CBR/VBR). Denominators
 	// are 8..16; the scale is 8/denom.
+	// FwdKF codes key frames as forward key frames: hidden anchors of the
+	// preceding mini-GOP, shown later with show_existing_frame.
+	FwdKF bool
+	// IntraOnlyInterval > 0 codes every n-th shown non-key frame as an
+	// INTRA_ONLY_FRAME (refreshing one reference slot).
+	IntraOnlyInterval int
+	// IntegerMV selects cur_frame_force_integer_mv for inter frames using
+	// screen content tools: 0 off, 1 on.
+	IntegerMV int
+	// NoOrderHint codes the sequence with enable_order_hint = 0 (no skip
+	// mode, distance compound or temporal MV projection).
+	NoOrderHint bool
+	// SB128 uses 128x128 superblocks.
+	SB128         bool
 	ResizeMode    int
 	ResizeDenom   int
 	ResizeKFDenom int
@@ -86,6 +100,11 @@ func (e *Encoder) setupTools() error {
 		s.interIntra, s.masked, s.warped, s.dualFilter = false, false, false, false
 		s.orderHintBits = 0
 	}
+	if c.NoOrderHint {
+		s.orderHint, s.refFrameMvs, s.jntComp = false, false, false
+		s.orderHintBits = 0
+		c.ShortRefs = false
+	}
 	if c.DenoiseLevel < 0 || c.DenoiseLevel > 50 {
 		return fmt.Errorf("%w: denoise level %d", ErrConfig, c.DenoiseLevel)
 	}
@@ -110,6 +129,7 @@ func (e *Encoder) setupTools() error {
 	default:
 		return fmt.Errorf("%w: superres mode %d", ErrConfig, c.SuperresMode)
 	}
+	s.use128 = c.SB128
 	switch c.ResizeMode {
 	case 0, 2, 3:
 	case 1:
@@ -159,6 +179,11 @@ type frameExt struct {
 	upW, frameH   int                         // UpscaledWidth, FrameHeight (0: sequence size)
 	refSizes      [spec.REFS_PER_FRAME][2]int // UpscaledWidth, FrameHeight of ref_frame_idx[i]
 	allowIntrabc  bool
+	forceIntMv    bool // cur_frame_force_integer_mv (inter frames)
+	frameID       int  // current_frame_id
+	refFrameIDs   [spec.REFS_PER_FRAME]int
+	removalTime   int        // buffer_removal_time
+	tid           int        // temporal_id
 	fullPic       *Picture   // superres: full-size source (loop restoration)
 	grain         *fg.Params // nil: apply_grain = 0
 	updateGrain   bool

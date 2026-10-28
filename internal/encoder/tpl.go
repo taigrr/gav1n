@@ -2,7 +2,9 @@ package encoder
 
 import (
 	"math"
+	"os"
 	"runtime"
+	"strconv"
 	"sync"
 
 	"github.com/taigrr/gav1n/internal/dsp/encdsp"
@@ -552,4 +554,12 @@ func floorDiv(a, b int) int {
 		return a / b
 	}
 	return -((-a + b - 1) / b)
+}
+
+// envPct reads an integer tuning knob from the environment.
+func envPct(k string, d int) int {
+	if v, err := strconv.Atoi(os.Getenv(k)); err == nil {
+		return v
+	}
+	return d
 }

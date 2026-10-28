@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/taigrr/gav1n/internal/bitio"
@@ -42,6 +43,7 @@ type gopState struct {
 	recon      [][3][]uint16
 	prevSrc    *Picture
 	pendingKey *queuedPic
+	fwdKey     bool // the queue ends with a forward key frame (ToolConfig.FwdKF)
 	// TU being assembled (hidden frames precede the next shown frame)
 	tu []byte
 }
@@ -105,6 +107,15 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 		return nil, nil
 	}
 	var out []Packet
+	if e.isKeyDisp(d) && e.cfg.FwdKF && e.rc == nil && e.gopSize() > 1 && len(g.queue) > 0 {
+		// forward key frame: coded hidden as the GOP's anchor, shown later
+		// with show_existing_frame (which refreshes every slot)
+		g.queue = append(g.queue, queuedPic{pic: copyPicture(pic), pts: pts, disp: d})
+		g.fwdKey = true
+		out, err := e.flushQueue()
+		g.lastKey = d
+		return out, err
+	}
 	if e.isKeyDisp(d) {
 		// close the pending GOP before the key frame
 		p, err := e.flushQueue()
@@ -272,15 +283,21 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 	e.applyTF(sc, plan, pics)
 	stageTimes[4] += time.Since(tt)
 	jobs := make([]*frameJob, 0, len(plan))
+	fwdKey := g.fwdKey
+	g.fwdKey = false
 	for _, st := range plan {
 		it := &q[st.idx]
 		e.qDelta = st.qDelta
 		e.tplMapCur = st.tpl
+		fk := fwdKey && st.idx == len(q)-1
 		switch {
 		case st.show:
 			jobs = append(jobs, e.planShowExisting(it.pts, it.disp))
 		case st.hidden:
-			jobs = append(jobs, e.planFrame(pics[st.idx], 0, it.disp, false, false, st.layer))
+			if fk {
+				e.qDelta, e.tplMapCur = 0, nil
+			}
+			jobs = append(jobs, e.planFrame(pics[st.idx], 0, it.disp, fk, false, st.layer))
 		default:
 			jobs = append(jobs, e.planFrame(pics[st.idx], it.pts, it.disp, false, true, st.layer))
 		}
@@ -403,7 +420,7 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 			}
 			refs = append(refs, v)
 		}
-		for i := 0; i < len(past) && i < e.sp.tplPast; i++ {
+		for i := 0; i < len(past) && i < tplPastRefs; i++ {
 			add(past[i])
 		}
 		if len(past) > 0 {
@@ -688,6 +705,20 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.errorRes = true
 		fp.primaryRef = spec.PRIMARY_REF_NONE
 		fp.refreshFlags = allFrames
+		if !show {
+			// forward key frame: keep the references of the frames before
+			// it; showing it later refreshes every slot
+			fp.errorRes = false
+			fp.showable = true
+			fp.refreshFlags = 1 << uint(e.pickRefreshSlot(d))
+		}
+	} else if e.intraOnlyAt(d, show) {
+		fp.frameType = spec.INTRA_ONLY_FRAME
+		intraOnlyCoded.Add(1)
+		fp.frameIsIntra = true
+		fp.errorRes = false
+		fp.primaryRef = spec.PRIMARY_REF_NONE
+		fp.refreshFlags = 1 << uint(e.pickRefreshSlot(d))
 	} else {
 		fp.frameType = spec.INTER_FRAME
 		fp.errorRes = false
@@ -714,6 +745,10 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	if e.applyFrameTools(fp, d, show) {
 		golden = true
 	}
+	if sp := e.planSpeed(); !fp.frameIsIntra {
+		fp.txModeSelect = !(sp.txModeLargest && sp.txDepth == 0 && sp.interTxSplit == 0)
+		fp.reducedTxSet = sp.reducedTxSet
+	}
 	e.planResize(fp, key, d)
 	if e.svc.spatial > 1 {
 		e.svcSize(fp, e.svc.cur)
@@ -733,7 +768,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.planAQ(fp, kind)
 	e.assignFrameID(fp)
-	if !key && !e.svc.active() && fp.primaryRef == 0 && e.sp.primaryRef != 0 {
+	if !key && !e.svc.active() && fp.primaryRef == 0 && primaryRefMode != 0 {
 		fp.primaryRef = e.pickPrimaryRef(fp, layer)
 	}
 	g.coded++
@@ -763,6 +798,10 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.setFrameGrain(fp, d)
 	fp.allowIntrabc = fp.frameIsIntra && fp.allowSC && fp.superresDenom == 0 && !e.cfg.NoIntraBC
+	if fp.allowSC && !fp.frameIsIntra && e.cfg.IntegerMV == 1 {
+		fp.forceIntMv = true
+		fp.highPrecMv = false
+	}
 	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp, tid: tid, sid: e.svc.cur,
 		done: make(chan struct{})}
 }
@@ -848,7 +887,18 @@ func (e *Encoder) planShowExisting(pts int64, d int) *frameJob {
 	}
 	g.dpb[slot].pending = false
 	g.tuIdx++
-	return &frameJob{existing: true, slot: slot, pts: pts, d: d, existRef: e.dpbRefs[slot], done: make(chan struct{})}
+	j := &frameJob{existing: true, slot: slot, pts: pts, d: d, existRef: e.dpbRefs[slot], done: make(chan struct{})}
+	if g.dpb[slot].key {
+		// showing a key frame runs the reference frame loading and frame
+		// refresh processes with refresh_frame_flags = allFrames
+		for i := range g.dpb {
+			g.dpb[i] = g.dpb[slot]
+			e.dpbRefs[i] = e.dpbRefs[slot]
+		}
+		j.key = true
+		fwdKFShown.Add(1)
+	}
+	return j
 }
 
 func (e *Encoder) emitShowExisting(j *frameJob) Packet {
@@ -1028,6 +1078,8 @@ func (e *Encoder) tfMaxLayer() int {
 	return n
 }
 
+var tplPastRefs = envPct("GAV1N_TPLPAST", 3)
+
 // workerThreads is the configured thread count (GOMAXPROCS when unset).
 func (e *Encoder) workerThreads() int {
 	if e.cfg.Threads > 0 {
@@ -1046,3 +1098,23 @@ func (e *Encoder) auxWorkers(stage int) int {
 	}
 	return e.workerThreads()
 }
+
+// planSpeed is the inter-frame speed config seen by frame planning.
+func (e *Encoder) planSpeed() *speedCfg {
+	if e.spPlan == nil {
+		e.spPlan = speedPreset(e.cfg.Speed)
+	}
+	return e.spPlan
+}
+
+// intraOnlyAt reports whether the frame at display index d is coded as an
+// INTRA_ONLY_FRAME (ToolConfig.IntraOnlyInterval); hidden frames are shown
+// later with show_existing_frame.
+func (e *Encoder) intraOnlyAt(d int, show bool) bool {
+	n := e.cfg.IntraOnlyInterval
+	return n > 0 && d > e.gop.lastKey && (d-e.gop.lastKey)%n == 0
+}
+
+// fwdKFShown / intraOnlyCoded count forward key frames and intra-only
+// frames (tests).
+var fwdKFShown, intraOnlyCoded atomic.Int64

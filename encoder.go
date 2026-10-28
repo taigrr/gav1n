@@ -113,6 +113,11 @@ type EncoderOptions struct {
 	TileGroups                  int
 	// FrameIDs signals frame id numbers (frame_id_numbers_present_flag).
 	FrameIDs bool
+	// Superblock128 uses 128x128 superblocks. ForwardKeyframes codes key
+	// frames as hidden anchors of the preceding mini-GOP, shown later with
+	// show_existing_frame.
+	Superblock128    bool
+	ForwardKeyframes bool
 	// ResizeMode codes frames at a reduced resolution (other frames refer
 	// to them through scaled prediction): ResizeNone, ResizeFixed (every
 	// frame scaled by 8/ResizeDenom, key frames by 8/ResizeKFDenom),
@@ -282,6 +287,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 			DenoiseLevel: o.DenoiseLevel, FilmGrain: o.FilmGrain, FilmGrainTable: o.FilmGrainTable,
 			ErrorResilient: o.ErrorResilient, SwitchFrameInterval: o.SwitchFrameInterval, ShortRefs: o.ShortRefs,
 			StillPicture: o.StillPicture, ReducedStillHeader: o.ReducedStillHeader, NoIntraBC: o.NoIntraBC,
+			SB128: o.Superblock128, FwdKF: o.ForwardKeyframes,
 			Scalability: int(o.ScalabilityMode),
 			ResizeMode:  int(o.ResizeMode), ResizeDenom: o.ResizeDenom, ResizeKFDenom: o.ResizeKFDenom,
 			SuperresMode: int(o.SuperresMode), SuperresDenom: o.SuperresDenom, SuperresQThresh: o.SuperresQThreshold,

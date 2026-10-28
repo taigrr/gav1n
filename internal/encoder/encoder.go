@@ -110,6 +110,7 @@ type Encoder struct {
 	keyTPL    bool
 	dpbRefs   [8]any
 	cores     []frameCore
+	spPlan    *speedCfg
 	pipe      *jobPipe // cross-GOP job pipeline (pipeline.go), nil when off
 	aqs       aqEncState
 	tplMapCur *tplMap
@@ -117,7 +118,6 @@ type Encoder struct {
 	ext       encExt
 	rcs       rcState
 	svc       svcState
-	sp        *speedCfg // speed preset (encoder-level decisions)
 }
 
 type frameCore interface {
@@ -218,11 +218,11 @@ func New(cfg Config) (*Encoder, error) {
 	s.orderHint = true
 	s.refFrameMvs = true
 	sp := speedPreset(cfg.Speed)
-	e.sp = sp
 	s.masked = sp.compound && sp.compTypes
 	s.jntComp = s.masked
 	s.interIntra = sp.interIntra
 	s.warped = true
+	s.dualFilter = sp.dualFilterSearch && sp.interpSearch
 	s.orderHintBits = 7
 	s.colorRange = cfg.ColorRange
 	s.colorDescribed = cfg.ColorDescribed

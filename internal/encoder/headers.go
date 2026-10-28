@@ -393,7 +393,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	w.Bool(f.disableCDFUpd)
 	w.Bool(f.allowSC) // allow_screen_content_tools
 	if f.allowSC {
-		w.Bit(0) // force_integer_mv
+		w.Bool(f.forceIntMv) // force_integer_mv (seq_force_integer_mv = SELECT)
 	}
 	if s.frameIDs && !s.reducedStill {
 		w.F(f.frameID, frameIDBits) // current_frame_id
@@ -439,7 +439,9 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	} else {
 		f.writeFrameRefs(w, s)
 		f.writeInterFrameSize(w, s)
-		w.Bool(f.highPrecMv)
+		if !f.forceIntMv {
+			w.Bool(f.highPrecMv)
+		}
 		if f.interpFilter == spec.SWITCHABLE {
 			w.Bit(1)
 		} else {

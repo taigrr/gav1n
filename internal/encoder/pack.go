@@ -205,7 +205,7 @@ func (w *sbWriter[P]) writeInterFrameModeInfo(blk *blockInfo, g *blockGeom, cdef
 	for i := 0; i < 1+b2i(compound) && !inferMode; i++ {
 		if getMode(blk.yMode, i) == spec.NEWMV {
 			p := predMvFor(st, blk.yMode, blk.refMvIdx, i)
-			writeMv(s, c, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, false, 0)
+			writeMv(s, c, mv{blk.mv[i][0] - p[0], blk.mv[i][1] - p[1]}, fe.fp.highPrecMv, fe.fp.forceIntMv, 0)
 		}
 	}
 	fe.writeInterIntra(s, c, blk)

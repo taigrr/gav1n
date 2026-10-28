@@ -270,7 +270,7 @@ func TestStillPicture(t *testing.T) {
 }
 
 func TestSuperres(t *testing.T) {
-	for _, bd := range []int{8, 10} {
+	for _, bd := range []int{8, 10, 12} {
 		for _, th := range []int{1, 4} {
 			for _, mode := range []int{1, 2} {
 				cfg := Config{Speed: 8, QIndex: 180, Threads: th, GopSize: 4, KeyInt: 4,
@@ -282,7 +282,7 @@ func TestSuperres(t *testing.T) {
 }
 
 func TestSuperresInter(t *testing.T) {
-	for _, bd := range []int{8, 10} {
+	for _, bd := range []int{8, 10, 12} {
 		for _, th := range []int{1, 4} {
 			for _, mode := range []int{1, 2} {
 				cfg := Config{Speed: 8, QIndex: 180, Threads: th, GopSize: 4, KeyInt: 9,
@@ -298,7 +298,7 @@ func TestSuperresInter(t *testing.T) {
 }
 
 func TestResize(t *testing.T) {
-	for _, bd := range []int{8, 10} {
+	for _, bd := range []int{8, 10, 12} {
 		for _, th := range []int{1, 4} {
 			for _, tc := range []ToolConfig{
 				{ResizeMode: 1, ResizeDenom: 12, ResizeKFDenom: 8},
@@ -370,5 +370,94 @@ func TestResizeThreadsDeterministic(t *testing.T) {
 		if !bytes.Equal(outs[0], outs[i]) {
 			t.Fatalf("threads differ: %d vs %d bytes", len(outs[0]), len(outs[i]))
 		}
+	}
+}
+
+func TestSB128(t *testing.T) {
+	for _, bd := range []int{8, 10} {
+		for _, th := range []int{1, 4} {
+			for _, sp := range []int{2, 6, 9} {
+				cfg := Config{Speed: sp, QIndex: 120, Threads: th, GopSize: 4, KeyInt: 8, AQMode: 3, DeltaLF: 2,
+					ToolConfig: ToolConfig{SB128: true}}
+				runTools(t, cfg, noisyClip(5, 280, 200, bd, 1))
+			}
+		}
+	}
+}
+
+func TestDualFilter(t *testing.T) {
+	speedTweak = func(s *speedCfg) { s.dualFilterSearch = true }
+	defer func() { speedTweak = nil }()
+	for _, bd := range []int{8, 10} {
+		for _, th := range []int{1, 4} {
+			for _, sp := range []int{3, 6} {
+				cfg := Config{Speed: sp, QIndex: 120, Threads: th, GopSize: 4, KeyInt: 8}
+				runTools(t, cfg, noisyClip(6, 160, 96, bd, 1))
+			}
+		}
+	}
+}
+
+func TestTxModeLargestReducedSet(t *testing.T) {
+	speedTweak = func(s *speedCfg) { s.txModeLargest, s.reducedTxSet = true, true }
+	defer func() { speedTweak = nil }()
+	for _, sp := range []int{1, 6, 9} {
+		cfg := Config{Speed: sp, QIndex: 120, Threads: 2, GopSize: 4, KeyInt: 8}
+		runTools(t, cfg, noisyClip(6, 160, 96, 8, 1))
+	}
+}
+
+func TestFwdKFIntraOnly(t *testing.T) {
+	for _, th := range []int{1, 4} {
+		for _, tc := range []ToolConfig{{FwdKF: true}, {IntraOnlyInterval: 3}, {FwdKF: true, IntraOnlyInterval: 5}} {
+			for _, gop := range []int{4, 8} {
+				f0, i0 := fwdKFShown.Load(), intraOnlyCoded.Load()
+				cfg := Config{Speed: 8, QIndex: 140, Threads: th, GopSize: gop, KeyInt: 7, ToolConfig: tc}
+				runTools(t, cfg, noisyClip(17, 160, 96, 8, 1))
+				if tc.FwdKF && fwdKFShown.Load() == f0 || tc.IntraOnlyInterval > 0 && intraOnlyCoded.Load() == i0 {
+					t.Fatalf("%+v gop %d: tool not exercised", tc, gop)
+				}
+			}
+			cfg := Config{Speed: 8, QIndex: 140, Threads: th, GopSize: 1, KeyInt: 7, ToolConfig: tc}
+			runTools(t, cfg, noisyClip(10, 160, 96, 10, 1))
+		}
+	}
+}
+
+func TestForceIntegerMV(t *testing.T) {
+	withScreenMode(1, func() {
+		for _, bd := range []int{8, 10} {
+			for _, th := range []int{1, 4} {
+				var pics []*testPic
+				for i := 0; i < 6; i++ {
+					pics = append(pics, screenPicture(160, 96, bd, 1, 1, 5, 3*i))
+				}
+				cfg := Config{Speed: 6, QIndex: 120, Threads: th, GopSize: 4, KeyInt: 8,
+					ToolConfig: ToolConfig{IntegerMV: 1}}
+				runTools(t, cfg, pics)
+			}
+		}
+	})
+}
+
+func TestNoOrderHint(t *testing.T) {
+	for _, th := range []int{1, 4} {
+		for _, gop := range []int{1, 4} {
+			for _, sp := range []int{3, 8} {
+				cfg := Config{Speed: sp, QIndex: 120, Threads: th, GopSize: gop, KeyInt: 9,
+					ToolConfig: ToolConfig{NoOrderHint: true}}
+				runTools(t, cfg, noisyClip(10, 160, 96, 8, 1))
+			}
+		}
+	}
+	cfg := Config{Speed: 8, QIndex: 120, Threads: 2, GopSize: 1, ToolConfig: ToolConfig{NoOrderHint: true, ErrorResilient: true, SwitchFrameInterval: 3}}
+	runTools(t, cfg, noisyClip(8, 160, 96, 10, 1))
+}
+
+func TestFwdKFFrameIDs(t *testing.T) {
+	for _, gop := range []int{4, 8} {
+		cfg := Config{Speed: 8, QIndex: 130, Threads: 2, GopSize: gop, KeyInt: 6, FrameIDs: true,
+			ToolConfig: ToolConfig{FwdKF: true, IntraOnlyInterval: 4, TimingInfo: true, DecoderModel: true}}
+		runTools(t, cfg, noisyClip(13, 160, 96, 8, 1))
 	}
 }

@@ -25,6 +25,11 @@ func (e *Encoder) assignFrameID(fp *frameParams) {
 	}
 }
 
+// primaryRefMode selects how inter frames pick primary_ref_frame: 0 always
+// LAST, 1 the most recently coded reference of the same pyramid layer
+// (libaom choose_primary_ref_frame), else LAST.
+var primaryRefMode = envPct("GAV1N_PRIMARYREF", 1)
+
 // pickPrimaryRef returns the reference whose CDFs (and other saved state)
 // the frame loads: the newest reference coded at the same pyramid layer,
 // which has the most similar statistics, else LAST.
