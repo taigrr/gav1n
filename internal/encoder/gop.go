@@ -403,7 +403,7 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 			}
 			refs = append(refs, v)
 		}
-		for i := 0; i < len(past) && i < tplPastRefs; i++ {
+		for i := 0; i < len(past) && i < e.sp.tplPast; i++ {
 			add(past[i])
 		}
 		if len(past) > 0 {
@@ -733,7 +733,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.planAQ(fp, kind)
 	e.assignFrameID(fp)
-	if !key && !e.svc.active() && fp.primaryRef == 0 && primaryRefMode != 0 {
+	if !key && !e.svc.active() && fp.primaryRef == 0 && e.sp.primaryRef != 0 {
 		fp.primaryRef = e.pickPrimaryRef(fp, layer)
 	}
 	g.coded++
@@ -1027,8 +1027,6 @@ func (e *Encoder) tfMaxLayer() int {
 	}
 	return n
 }
-
-var tplPastRefs = envPct("GAV1N_TPLPAST", 3)
 
 // workerThreads is the configured thread count (GOMAXPROCS when unset).
 func (e *Encoder) workerThreads() int {

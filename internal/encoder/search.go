@@ -57,6 +57,10 @@ type speedCfg struct {
 	fastPrune        bool
 	gmSearch         int  // global motion: 0 off, 1..3 reference subsets
 	gmTrans          bool // also try TRANSLATION global motion
+	primaryRef       int  // primary_ref_frame choice: 0 always LAST, 1 newest same-layer reference
+	tplDQ            int  // TPL delta q offset scale in percent (AQDeltaQ)
+	tplRD            int  // TPL per-block lambda: 0 off, 1 rk/rb_sb (libaom), 2 rk/rk_sb, 3 rk/r0
+	tplPast          int  // nearest past references per TPL frame
 	gmRefine         int  // global motion refinement steps
 	gmMaxSegs        int  // max error blocks per warp error (0 = all)
 	obmc             bool
@@ -91,6 +95,9 @@ var speedTweak func(*speedCfg)
 func speedPreset(speed int) *speedCfg {
 	s := &speedCfg{
 		gmTrans:      speed <= 2,
+		primaryRef:   1,
+		tplDQ:        100,
+		tplPast:      3,
 		minBsize:     spec.BLOCK_4X4,
 		maxBsize:     spec.BLOCK_64X64,
 		rect:         true,
@@ -843,6 +850,16 @@ func applySpeedOverrides(s *speedCfg, v string) {
 		k, val, _ := strings.Cut(kv, "=")
 		n, _ := strconv.Atoi(val)
 		switch k {
+		case "gmtrans":
+			s.gmTrans = n != 0
+		case "primaryref":
+			s.primaryRef = n
+		case "tpldq":
+			s.tplDQ = n
+		case "tplrd":
+			s.tplRD = n
+		case "tplpast":
+			s.tplPast = n
 		case "rect":
 			s.rect = n != 0
 		case "txtypes":

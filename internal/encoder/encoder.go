@@ -117,6 +117,7 @@ type Encoder struct {
 	ext       encExt
 	rcs       rcState
 	svc       svcState
+	sp        *speedCfg // speed preset (encoder-level decisions)
 }
 
 type frameCore interface {
@@ -217,6 +218,7 @@ func New(cfg Config) (*Encoder, error) {
 	s.orderHint = true
 	s.refFrameMvs = true
 	sp := speedPreset(cfg.Speed)
+	e.sp = sp
 	s.masked = sp.compound && sp.compTypes
 	s.jntComp = s.masked
 	s.interIntra = sp.interIntra
