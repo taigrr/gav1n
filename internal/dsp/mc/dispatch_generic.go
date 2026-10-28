@@ -27,3 +27,11 @@ func distRow(out, a, b []int32, fwd, bck int32, sh int, maxv int32) {
 func putSIMD[P pixel.Pixel](dst []P, dstStride int, pred []int32, predStride, w, h, bitDepth int) bool {
 	return false
 }
+
+func warp8x8SIMD[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, lastX, lastY int, wp *[6]int, sh Shear, bx, by, bw, bh, subX, subY int, rnd Rounding) bool {
+	return false
+}
+
+func predScaledSIMD[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, lastX, lastY, x, y, xStep, yStep, w, h, fx, fy int, rnd Rounding) bool {
+	return false
+}

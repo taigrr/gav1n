@@ -153,6 +153,9 @@ func BlockWarp[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, la
 }
 
 func warp8x8[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, lastX, lastY int, wp *[6]int, sh Shear, bx, by, bw, bh, subX, subY int, rnd Rounding) {
+	if warp8x8SIMD(dst, dstStride, ref, refStride, lastX, lastY, wp, sh, bx, by, bw, bh, subX, subY, rnd) {
+		return
+	}
 	srcX := int64((bx + 4) << subX)
 	srcY := int64((by + 4) << subY)
 	dstX := int64(wp[2])*srcX + int64(wp[3])*srcY + int64(wp[0])

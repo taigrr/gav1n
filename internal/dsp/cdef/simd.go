@@ -16,10 +16,11 @@ func loadRows(src []uint16, o, stride, w int) archsimd.Int16x8 {
 	return ld4x2(src, o, o+stride)
 }
 
+// vconstrain is constrain(): sign(d)*min(|d|, max(0, thr-(|d|>>adj))),
+// computed as d clamped to [-r, r] with r = max(0, thr-(|d|>>adj)).
 func vconstrain(diff archsimd.Int16x8, thr archsimd.Int16x8, adj shiftArg, zero archsimd.Int16x8) archsimd.Int16x8 {
-	a := diff.Abs()
-	r := thr.Sub(sra16(a, adj)).Max(zero).Min(a)
-	return r.Neg().IfElse(diff.Less(zero), r)
+	r := thr.Sub(sra16(diff.Abs(), adj)).Max(zero)
+	return diff.Min(r).Max(zero.Sub(r))
 }
 
 func filterSIMD[P pixel.Pixel](dst []P, dstOff, dstStride int, src []uint16, srcOff, srcStride, w, h int, pr *params, offs *[6]int) {

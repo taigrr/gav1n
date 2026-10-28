@@ -181,6 +181,9 @@ func vFilterScalar(dst []int32, dstStride int, inter []int32, w, h int, f *[8]in
 }
 
 func predScaled[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, lastX, lastY, x, y, xStep, yStep, w, h, fx, fy int, rnd Rounding) {
+	if predScaledSIMD(dst, dstStride, ref, refStride, lastX, lastY, x, y, xStep, yStep, w, h, fx, fy, rnd) {
+		return
+	}
 	scratch := scratchPool.Get().(*interScratch)
 	defer scratchPool.Put(scratch)
 	inter := scratch[:]

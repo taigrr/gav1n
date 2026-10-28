@@ -279,6 +279,8 @@ func testBlockWarp[P pixel.Pixel](t *testing.T, seed uint64) {
 func TestBlockWarp(t *testing.T) {
 	t.Run("u8", func(t *testing.T) { testBlockWarp[uint8](t, 8) })
 	t.Run("u16", func(t *testing.T) { testBlockWarp[uint16](t, 9) })
+	t.Run("u16-10", func(t *testing.T) { testBlockWarp[uint16](t, 10) })
+	t.Run("u16-12", func(t *testing.T) { testBlockWarp[uint16](t, 12) })
 }
 
 func TestWedgeMasks(t *testing.T) {
