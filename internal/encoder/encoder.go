@@ -27,6 +27,14 @@ type Config struct {
 	KeyInt                     int
 	ColorRange                 int
 	TileColsLog2, TileRowsLog2 int
+	// TileWidthsSB/TileHeightsSB give explicit tile sizes in superblocks
+	// (non-uniform tile spacing; repeated cyclically, clipped to the spec
+	// limits). TileGroups > 1 splits each frame's tiles into that many tile
+	// group OBUs after a frame header OBU.
+	TileWidthsSB, TileHeightsSB []int
+	TileGroups                  int
+	// FrameIDs signals frame id numbers (frame_id_numbers_present_flag).
+	FrameIDs bool
 	// RateControl selects the rate control mode (RCCQP, RCCRF, RCVBR, RCCBR).
 	RateControl int
 	// BitrateKbps is the target bitrate for VBR/CBR.
@@ -203,6 +211,7 @@ func New(cfg Config) (*Encoder, error) {
 		return nil, fmt.Errorf("%w: 4:4:0 subsampling", ErrConfig)
 	}
 	e.setupLevel()
+	s.frameIDs = cfg.FrameIDs && !s.reducedStill
 	s.filterIntra = true
 	s.intraEdge = true
 	s.cdef = true
@@ -458,11 +467,18 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	// pack
 	w := bitio.NewWriter()
 	fp.writeHeader(w, fe.seq)
-	w.ByteAlign()
 	numTiles := fp.tileCols * fp.tileRows
-	if numTiles > 1 {
-		w.Bit(0) // tile_start_and_end_present_flag
+	groups := min(max(fp.tileGroups, 1), numTiles)
+	fp.tgs = fp.tgs[:0]
+	var tiles [][]byte
+	if groups > 1 {
+		w.TrailingBits()
+	} else {
 		w.ByteAlign()
+		if numTiles > 1 {
+			w.Bit(0) // tile_start_and_end_present_flag
+			w.ByteAlign()
+		}
 	}
 	out := append([]byte(nil), w.Bytes()...)
 	var enc entropy.Encoder
@@ -489,6 +505,10 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 			if fp.lst {
 				fp.lstTiles = append(fp.lstTiles, append([]byte(nil), tileBuf...))
 			}
+			if groups > 1 {
+				tiles = append(tiles, append([]byte(nil), tileBuf...))
+				continue
+			}
 			if tr*fp.tileCols+tc < numTiles-1 {
 				sz := len(tileBuf) - 1
 				for i := 0; i < fp.tileSizeBytes; i++ {
@@ -502,7 +522,38 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 		fe.resetBlockQuant()
 	}
 	fe.updateRefs(fp, &frameCDF)
+	if groups > 1 {
+		fp.tgs = tileGroups(fp, tiles, groups)
+	}
 	return out, nil
+}
+
+// tileGroups splits the coded tiles into groups tile_group_obu payloads
+// (tile_start_and_end_present_flag = 1) of near-equal tile counts.
+func tileGroups(fp *frameParams, tiles [][]byte, groups int) [][]byte {
+	n := len(tiles)
+	bits := fp.tileColsLog2 + fp.tileRowsLog2
+	var out [][]byte
+	for g := 0; g < groups; g++ {
+		start, end := g*n/groups, (g+1)*n/groups-1
+		w := bitio.NewWriter()
+		w.Bit(1) // tile_start_and_end_present_flag
+		w.F(start, bits)
+		w.F(end, bits)
+		w.ByteAlign()
+		b := append([]byte(nil), w.Bytes()...)
+		for t := start; t <= end; t++ {
+			if t < end {
+				sz := len(tiles[t]) - 1
+				for i := 0; i < fp.tileSizeBytes; i++ {
+					b = append(b, byte(sz>>(8*uint(i))))
+				}
+			}
+			b = append(b, tiles[t]...)
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 var timing = os.Getenv("GAV1N_TIMING") != ""

@@ -106,6 +106,13 @@ type EncoderOptions struct {
 	ScalabilityMode ScalabilityMode
 	// TileColsLog2/TileRowsLog2 force a tile layout (0 = automatic).
 	TileColsLog2, TileRowsLog2 int
+	// TileWidthsSB/TileHeightsSB give explicit (non-uniform) tile sizes in
+	// superblocks, repeated cyclically; TileGroups > 1 sends each frame's
+	// tiles in that many tile group OBUs.
+	TileWidthsSB, TileHeightsSB []int
+	TileGroups                  int
+	// FrameIDs signals frame id numbers (frame_id_numbers_present_flag).
+	FrameIDs bool
 	// ResizeMode codes frames at a reduced resolution (other frames refer
 	// to them through scaled prediction): ResizeNone, ResizeFixed (every
 	// frame scaled by 8/ResizeDenom, key frames by 8/ResizeKFDenom),
@@ -267,6 +274,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		RateControl: rc, BitrateKbps: o.BitrateKbps,
 		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
 		Threads: o.Threads, TileColsLog2: o.TileColsLog2, TileRowsLog2: o.TileRowsLog2,
+		TileWidthsSB: o.TileWidthsSB, TileHeightsSB: o.TileHeightsSB, TileGroups: o.TileGroups, FrameIDs: o.FrameIDs,
 		GopSize: gop,
 		Tune:    int(o.Tune),
 		AQMode:  int(o.AQMode), DeltaLF: o.DeltaLF, QM: o.QuantMatrix,

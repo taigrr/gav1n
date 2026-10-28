@@ -12,6 +12,8 @@ import (
 	"math"
 	"os"
 	"runtime/pprof"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/taigrr/gav1n"
@@ -66,6 +68,12 @@ func main() {
 	level := flag.Int("level", 0, "Annex A level as major*10+minor (e.g. 51); 0 = automatic, 255 = maximum parameters")
 	highTier := flag.Bool("high-tier", false, "signal seq_tier 1 (levels 4.0 and up)")
 	displayDelay := flag.Bool("display-delay", false, "signal initial_display_delay")
+	tileCols := flag.Int("tile-columns", 0, "log2 of tile columns")
+	tileRows := flag.Int("tile-rows", 0, "log2 of tile rows")
+	tileWidths := flag.String("tile-width", "", "comma separated tile widths in superblocks (non-uniform spacing)")
+	tileHeights := flag.String("tile-height", "", "comma separated tile heights in superblocks")
+	tileGroups := flag.Int("num-tile-groups", 0, "tile group OBUs per frame")
+	frameIDs := flag.Bool("frame-ids", false, "signal frame id numbers")
 	annexb := flag.Bool("annexb", false, "write an Annex B bitstream (length-delimited temporal units, no IVF)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
@@ -134,6 +142,23 @@ func main() {
 		os.Exit(2)
 	}
 	opts.Level, opts.HighTier, opts.DisplayDelay = *level, *highTier, *displayDelay
+	opts.TileColsLog2, opts.TileRowsLog2, opts.TileGroups, opts.FrameIDs = *tileCols, *tileRows, *tileGroups, *frameIDs
+	parseList := func(s string) []int {
+		var out []int
+		for _, f := range strings.Split(s, ",") {
+			if f = strings.TrimSpace(f); f == "" {
+				continue
+			}
+			v, err := strconv.Atoi(f)
+			if err != nil || v <= 0 {
+				fmt.Fprintf(os.Stderr, "bad tile size %q\n", f)
+				os.Exit(2)
+			}
+			out = append(out, v)
+		}
+		return out
+	}
+	opts.TileWidthsSB, opts.TileHeightsSB = parseList(*tileWidths), parseList(*tileHeights)
 	opts.AQMode, opts.DeltaLF, opts.QuantMatrix = gav1n.AQMode(*aqMode), *deltaLF, *qm
 	switch *tune {
 	case "psnr":

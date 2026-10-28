@@ -197,7 +197,11 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 				fh.RefFrameIdx[i] = r.F(3)
 			}
 			if seq.FrameIDNumbersPresent {
-				r.F(seq.DeltaFrameIDLengthMinus2 + 2)
+				delta := r.F(seq.DeltaFrameIDLengthMinus2+2) + 1
+				exp := (fh.CurrentFrameID + (1 << uint(idLen)) - delta) % (1 << uint(idLen))
+				if s := fh.RefFrameIdx[i]; d.refs[s].valid && d.refs[s].frameID != exp {
+					return invalidf("delta_frame_id %d does not match the frame id of slot %d", delta, s)
+				}
 			}
 		}
 		for i := 0; i < spec.REFS_PER_FRAME; i++ {

@@ -10,6 +10,7 @@ const (
 	obuSequenceHeader    = 1
 	obuTemporalDelimiter = 2
 	obuFrameHeader       = 3
+	obuTileGroup         = 4
 	obuFrame             = 6
 )
 
@@ -48,6 +49,7 @@ type seqParams struct {
 	matrix         int
 	samplePos      int
 	opIdc          []int // operating_point_idc per operating point
+	frameIDs       bool  // frame_id_numbers_present_flag
 	tier           int   // seq_tier of every operating point
 	timing         bool  // timing_info_present_flag
 	unitsPerTick   int   // num_units_in_display_tick
@@ -122,7 +124,11 @@ func (s *seqParams) write() []byte {
 	w.F(s.width-1, s.widthBits)
 	w.F(s.height-1, s.heightBits)
 	if !s.reducedStill {
-		w.Bit(0) // frame_id_numbers_present_flag
+		w.Bool(s.frameIDs) // frame_id_numbers_present_flag
+		if s.frameIDs {
+			w.F(frameIDDeltaBits-2, 4) // delta_frame_id_length_minus_2
+			w.F(frameIDBits-frameIDDeltaBits-1, 3)
+		}
 	}
 	w.Bool(s.use128)
 	w.Bool(s.filterIntra)
@@ -185,60 +191,71 @@ func (s *seqParams) write() []byte {
 
 // frameParams carries everything the frame header writer needs.
 type frameParams struct {
-	lst            bool     // large scale tile camera frame (lst.go)
-	lstTiles       [][]byte // coded tile data of a camera frame, raster order
-	frameType      int
-	showFrame      bool
-	showable       bool
-	errorRes       bool
-	disableCDFUpd  bool
-	orderHint      int
-	primaryRef     int
-	refreshFlags   int
-	refFrameIdx    [spec.REFS_PER_FRAME]int
-	refOrderHint   [spec.NUM_REF_FRAMES]int
-	highPrecMv     bool
-	allowSC        bool // allow_screen_content_tools
-	interpFilter   int  // spec.SWITCHABLE or a fixed filter
-	motionSwitch   bool
-	useRefMvs      bool
-	disableEndUpd  bool
-	tileColsLog2   int
-	tileRowsLog2   int
-	tileSizeBytes  int
-	ctxUpdateTile  int
-	baseQIdx       int
-	dqYDc          int
-	dqUDc, dqUAc   int
-	dqVDc, dqVAc   int
-	lfLevel        [4]int
-	lfSharpness    int
-	lfDeltaEnabled bool
-	lfDeltaUpdate  bool
-	lfRefDeltas    [spec.TOTAL_REFS_PER_FRAME]int
-	lfModeDeltas   [2]int
-	cdefDamping    int
-	cdefBits       int
-	cdefY          [8][2]int
-	cdefUV         [8][2]int
-	txModeSelect   bool
-	referenceSel   bool
-	skipModePres   bool
-	refHints       [spec.REFS_PER_FRAME]int
-	skipModeFrame  [2]int
-	allowWarped    bool
-	gm             gmParams                          // global motion of this frame
-	gmPrev         [spec.TOTAL_REFS_PER_FRAME][6]int // PrevGmParams
-	reducedTxSet   bool
-	lrType         [3]int // frame restoration type, coded form (lr_type)
-	lrUnitShift    int
-	lrUVShift      int
-	activeRefs     []int
-	lambdaPct      int                      // lambda scale in percent (0 = 100)
-	refPics        [spec.NUM_REF_FRAMES]any // reference handles (*refPic[P])
-	outRef         any                      // handle produced by this frame (nil if no refresh)
-	aq             *aqFrame                 // segmentation / delta q / qm (segment.go)
-	aqp            aqPlan
+	// explicit tile sizes in superblocks (non-uniform tile spacing)
+	tileWidthsSB, tileHeightsSB []int
+	uniform                     bool
+	tileSizesSB                 [2][]int // laid out sizes (cols, rows)
+	tileMaxSB, tileFrameSB      [2]int
+	tileGroups                  int      // tile group OBUs per frame (0/1 = one OBU_FRAME)
+	tgs                         [][]byte // tile group payloads when tileGroups > 1
+	frameID                     int      // current_frame_id
+	tid, sid                    int      // temporal / spatial layer
+	removalTime                 int      // buffer_removal_time (decoding ticks since the key frame)
+	refIDDelta                  [spec.REFS_PER_FRAME]int
+	lst                         bool     // large scale tile camera frame (lst.go)
+	lstTiles                    [][]byte // coded tile data of a camera frame, raster order
+	frameType                   int
+	showFrame                   bool
+	showable                    bool
+	errorRes                    bool
+	disableCDFUpd               bool
+	orderHint                   int
+	primaryRef                  int
+	refreshFlags                int
+	refFrameIdx                 [spec.REFS_PER_FRAME]int
+	refOrderHint                [spec.NUM_REF_FRAMES]int
+	highPrecMv                  bool
+	allowSC                     bool // allow_screen_content_tools
+	interpFilter                int  // spec.SWITCHABLE or a fixed filter
+	motionSwitch                bool
+	useRefMvs                   bool
+	disableEndUpd               bool
+	tileColsLog2                int
+	tileRowsLog2                int
+	tileSizeBytes               int
+	ctxUpdateTile               int
+	baseQIdx                    int
+	dqYDc                       int
+	dqUDc, dqUAc                int
+	dqVDc, dqVAc                int
+	lfLevel                     [4]int
+	lfSharpness                 int
+	lfDeltaEnabled              bool
+	lfDeltaUpdate               bool
+	lfRefDeltas                 [spec.TOTAL_REFS_PER_FRAME]int
+	lfModeDeltas                [2]int
+	cdefDamping                 int
+	cdefBits                    int
+	cdefY                       [8][2]int
+	cdefUV                      [8][2]int
+	txModeSelect                bool
+	referenceSel                bool
+	skipModePres                bool
+	refHints                    [spec.REFS_PER_FRAME]int
+	skipModeFrame               [2]int
+	allowWarped                 bool
+	gm                          gmParams                          // global motion of this frame
+	gmPrev                      [spec.TOTAL_REFS_PER_FRAME][6]int // PrevGmParams
+	reducedTxSet                bool
+	lrType                      [3]int // frame restoration type, coded form (lr_type)
+	lrUnitShift                 int
+	lrUVShift                   int
+	activeRefs                  []int
+	lambdaPct                   int                      // lambda scale in percent (0 = 100)
+	refPics                     [spec.NUM_REF_FRAMES]any // reference handles (*refPic[P])
+	outRef                      any                      // handle produced by this frame (nil if no refresh)
+	aq                          *aqFrame                 // segmentation / delta q / qm (segment.go)
+	aqp                         aqPlan
 	frameExt
 
 	// derived
@@ -275,6 +292,10 @@ func (f *frameParams) tileLayout(s *seqParams) (minCols, maxCols, minRows, maxRo
 	maxCols = tileLog2(1, min(sbCols, spec.MAX_TILE_COLS))
 	maxRows = tileLog2(1, min(sbRows, spec.MAX_TILE_ROWS))
 	minLog2Tiles := max(minCols, tileLog2(maxTileAreaSb, sbRows*sbCols))
+	if len(f.tileWidthsSB) > 0 || len(f.tileHeightsSB) > 0 {
+		f.nonUniformLayout(sbShift, sbCols, sbRows, maxTileWidthSb, minLog2Tiles)
+		return
+	}
 	f.tileColsLog2 = min(max(f.tileColsLog2, minCols), maxCols)
 	minRows = max(minLog2Tiles-f.tileColsLog2, 0)
 	f.tileRowsLog2 = min(max(f.tileRowsLog2, minRows), maxRows)
@@ -293,6 +314,59 @@ func (f *frameParams) tileLayout(s *seqParams) (minCols, maxCols, minRows, maxRo
 	f.tileRows = len(f.miRowStarts)
 	f.miRowStarts = append(f.miRowStarts, f.miRows)
 	return
+}
+
+// nonUniformLayout lays out explicit tile sizes (uniform_tile_spacing_flag
+// = 0): tileWidthsSB / tileHeightsSB are repeated cyclically and clipped to
+// the spec maxima (MAX_TILE_WIDTH, the area derived maximum height, 64
+// tiles per dimension).
+func (f *frameParams) nonUniformLayout(sbShift, sbCols, sbRows, maxTileWidthSb, minLog2Tiles int) {
+	f.uniform = false
+	ws := f.tileWidthsSB
+	if len(ws) == 0 {
+		ws = []int{sbCols}
+	}
+	f.tileSizesSB[0] = f.tileSizesSB[0][:0]
+	f.miColStarts = f.miColStarts[:0]
+	widest := 0
+	for start, i := 0, 0; start < sbCols; i++ {
+		sz := min(max(ws[i%len(ws)], 1), sbCols-start, maxTileWidthSb)
+		if i == spec.MAX_TILE_COLS-1 {
+			sz = sbCols - start
+		}
+		f.miColStarts = append(f.miColStarts, start<<uint(sbShift))
+		f.tileSizesSB[0] = append(f.tileSizesSB[0], sz)
+		widest = max(widest, sz)
+		start += sz
+	}
+	f.tileCols = len(f.miColStarts)
+	f.miColStarts = append(f.miColStarts, f.miCols)
+	f.tileColsLog2 = tileLog2(1, f.tileCols)
+	maxArea := sbRows * sbCols
+	if minLog2Tiles > 0 {
+		maxArea = (sbRows * sbCols) >> uint(minLog2Tiles+1)
+	}
+	maxH := max(maxArea/widest, 1)
+	hs := f.tileHeightsSB
+	if len(hs) == 0 {
+		hs = []int{sbRows}
+	}
+	f.tileSizesSB[1] = f.tileSizesSB[1][:0]
+	f.miRowStarts = f.miRowStarts[:0]
+	for start, i := 0, 0; start < sbRows; i++ {
+		sz := min(max(hs[i%len(hs)], 1), sbRows-start, maxH)
+		if i == spec.MAX_TILE_ROWS-1 {
+			sz = sbRows - start
+		}
+		f.miRowStarts = append(f.miRowStarts, start<<uint(sbShift))
+		f.tileSizesSB[1] = append(f.tileSizesSB[1], sz)
+		start += sz
+	}
+	f.tileRows = len(f.miRowStarts)
+	f.miRowStarts = append(f.miRowStarts, f.miRows)
+	f.tileRowsLog2 = tileLog2(1, f.tileRows)
+	f.tileMaxSB = [2]int{maxTileWidthSb, maxH}
+	f.tileFrameSB = [2]int{sbCols, sbRows}
 }
 
 func tileLog2(blk, target int) int {
@@ -321,6 +395,9 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	if f.allowSC {
 		w.Bit(0) // force_integer_mv
 	}
+	if s.frameIDs && !s.reducedStill {
+		w.F(f.frameID, frameIDBits) // current_frame_id
+	}
 	if f.frameType != spec.SWITCH_FRAME && !s.reducedStill {
 		w.Bool(f.sizeOverride) // frame_size_override_flag
 	}
@@ -331,7 +408,18 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 		w.F(f.primaryRef, 3)
 	}
 	if s.decoderModel {
-		w.Bit(0) // buffer_removal_time_present_flag
+		w.Bit(1) // buffer_removal_time_present_flag
+		ops := s.opIdc
+		if len(ops) == 0 {
+			ops = []int{0}
+		}
+		for _, idc := range ops {
+			inT := (idc >> uint(f.tid)) & 1
+			inS := (idc >> uint(f.sid+8)) & 1
+			if idc == 0 || (inT != 0 && inS != 0) {
+				w.F(f.removalTime&(1<<decRemovalBits-1), decRemovalBits) // buffer_removal_time
+			}
+		}
 	}
 	if !(f.frameType == spec.SWITCH_FRAME || (f.frameType == spec.KEY_FRAME && f.showFrame)) {
 		w.F(f.refreshFlags, 8)
@@ -367,9 +455,19 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 		w.Bool(f.disableEndUpd)
 	}
 	// tile_info
+	f.uniform = true
 	minCols, maxCols, minRows, maxRows := f.tileLayout(s)
-	w.Bit(1) // uniform_tile_spacing_flag
-	for i := minCols; i < maxCols; i++ {
+	w.Bool(f.uniform) // uniform_tile_spacing_flag
+	if !f.uniform {
+		for d := 0; d < 2; d++ {
+			start := 0
+			for _, sz := range f.tileSizesSB[d] {
+				w.NS(sz-1, min(f.tileFrameSB[d]-start, f.tileMaxSB[d]))
+				start += sz
+			}
+		}
+	}
+	for i := minCols; i < maxCols && f.uniform; i++ {
 		if i < f.tileColsLog2 {
 			w.Bit(1)
 		} else {
@@ -377,7 +475,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 			break
 		}
 	}
-	for i := minRows; i < maxRows; i++ {
+	for i := minRows; i < maxRows && f.uniform; i++ {
 		if i < f.tileRowsLog2 {
 			w.Bit(1)
 		} else {

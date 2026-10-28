@@ -4,7 +4,7 @@ package encoder
 // delays in 1/90000 s (libaom defaults: 0.5 s decoder / encoder delay).
 const (
 	decBufDelayBits = 16
-	decRemovalBits  = 10
+	decRemovalBits  = 24
 	decPresentBits  = 10
 	decBufferDelay  = 45000
 	encBufferDelay  = 45000

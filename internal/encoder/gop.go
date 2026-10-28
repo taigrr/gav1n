@@ -19,6 +19,7 @@ type dpbSlot struct {
 	pending bool // hidden frame not yet shown
 	golden  bool // low-delay golden frame (kept like a key frame)
 	upW, h  int  // UpscaledWidth, FrameHeight of the frame
+	frameID int  // current_frame_id of the frame
 }
 
 type queuedPic struct {
@@ -28,6 +29,8 @@ type queuedPic struct {
 }
 
 type gopState struct {
+	frameID    int              // last current_frame_id
+	tuIdx      int              // temporal units since the key frame (decoder model removal times)
 	meta       map[int][][]byte // metadata OBUs per display index (metadata.go)
 	dpb        [spec.NUM_REF_FRAMES]dpbSlot
 	queue      []queuedPic
@@ -593,6 +596,9 @@ func (e *Encoder) baseFrameParams(d int) *frameParams {
 		txModeSelect:  true,
 		tileColsLog2:  e.cfg.TileColsLog2,
 		tileRowsLog2:  e.cfg.TileRowsLog2,
+		tileWidthsSB:  e.cfg.TileWidthsSB,
+		tileHeightsSB: e.cfg.TileHeightsSB,
+		tileGroups:    e.cfg.TileGroups,
 		tileSizeBytes: 4,
 		orderHint:     d & ((1 << uint(e.seq.orderHintBits)) - 1),
 		interpFilter:  e.interpFor(),
@@ -723,6 +729,15 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.lambdaPct = lambdaAnchorPct
 	}
 	e.planAQ(fp, kind)
+	e.assignFrameID(fp)
+	fp.tid, fp.sid = tid, e.svc.cur
+	if key {
+		g.tuIdx = 0
+	}
+	fp.removalTime = g.tuIdx
+	if show && e.svc.cur == e.svc.spatial-1 {
+		g.tuIdx++
+	}
 	// reference handles seen by this frame, and the handle it produces
 	fp.refPics = e.dpbRefs
 	if fp.refreshFlags != 0 {
@@ -731,7 +746,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
 		if fp.refreshFlags&(1<<uint(i)) != 0 {
 			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show, golden: golden,
-				upW: fp.codedUpW(&e.seq), h: fp.codedH(&e.seq)}
+				upW: fp.codedUpW(&e.seq), h: fp.codedH(&e.seq), frameID: fp.frameID}
 			e.dpbRefs[i] = fp.outRef
 		}
 	}
@@ -787,7 +802,14 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 	} else if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
 	}
-	g.tu = e.writeFrameOBU(g.tu, obuFrame, j.tid, j.sid, payload)
+	if len(j.fp.tgs) > 0 {
+		g.tu = e.writeFrameOBU(g.tu, obuFrameHeader, j.tid, j.sid, payload)
+		for _, tg := range j.fp.tgs {
+			g.tu = e.writeFrameOBU(g.tu, obuTileGroup, j.tid, j.sid, tg)
+		}
+	} else {
+		g.tu = e.writeFrameOBU(g.tu, obuFrame, j.tid, j.sid, payload)
+	}
 	e.frameNum++
 	if !j.show {
 		return Packet{}, nil
@@ -817,6 +839,7 @@ func (e *Encoder) planShowExisting(pts int64, d int) *frameJob {
 		}
 	}
 	g.dpb[slot].pending = false
+	g.tuIdx++
 	return &frameJob{existing: true, slot: slot, pts: pts, d: d, existRef: e.dpbRefs[slot], done: make(chan struct{})}
 }
 
@@ -825,6 +848,9 @@ func (e *Encoder) emitShowExisting(j *frameJob) Packet {
 	w := bitio.NewWriter()
 	w.Bit(1) // show_existing_frame
 	w.F(j.slot, 3)
+	if e.seq.frameIDs {
+		w.F(g.dpb[j.slot].frameID, frameIDBits) // display_frame_id
+	}
 	w.TrailingBits()
 	if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)

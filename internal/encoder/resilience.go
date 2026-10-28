@@ -174,9 +174,12 @@ func (f *frameParams) writeFrameRefs(w *bitio.Writer, s *seqParams) {
 			w.F(f.goldIdx, 3)
 		}
 	}
-	if !f.refsShort {
-		for i := 0; i < spec.REFS_PER_FRAME; i++ {
+	for i := 0; i < spec.REFS_PER_FRAME; i++ {
+		if !f.refsShort {
 			w.F(f.refFrameIdx[i], 3)
+		}
+		if s.frameIDs {
+			w.F(f.refIDDelta[i]-1, frameIDDeltaBits) // delta_frame_id_minus_1
 		}
 	}
 }
