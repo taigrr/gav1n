@@ -6,6 +6,7 @@ import (
 	"github.com/taigrr/gav1n/internal/dsp/mc"
 	"github.com/taigrr/gav1n/internal/pixel"
 	"github.com/taigrr/gav1n/internal/spec"
+	"time"
 )
 
 const bdStride = 34 // BlockDecoded rows/cols: -1..32 inclusive
@@ -600,5 +601,12 @@ func (r *reconImpl[P]) waitRef(t *tileState, refFrame, lumaRows int) {
 	if slot.task == nil {
 		return
 	}
-	slot.task.waitRows(min(max(lumaRows, 1), slot.frameHeight))
+	n := min(max(lumaRows, 1), slot.frameHeight)
+	if tl != nil && int32(n) > slot.task.rows.Load() {
+		t0 := time.Now()
+		slot.task.waitRows(n)
+		tlEvent(t.d.task.num, "waitref", int(time.Since(t0).Microseconds()))
+		return
+	}
+	slot.task.waitRows(n)
 }

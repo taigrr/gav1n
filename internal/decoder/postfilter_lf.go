@@ -1,6 +1,8 @@
 package decoder
 
 import (
+	"sync"
+
 	"github.com/taigrr/gav1n/internal/dsp/lf"
 	"github.com/taigrr/gav1n/internal/pixel"
 	"github.com/taigrr/gav1n/internal/spec"
@@ -159,35 +161,69 @@ func lfStrength(d *Decoder, tab *lfLevels, row, col, plane, pass int) int {
 
 func lfPlane[P pixel.Pixel](d *Decoder, tab *lfLevels, pix []P, stride, plane, py0, py1 int) {
 	fh := &d.fh
+	subX := 0
+	if plane > 0 {
+		subX = d.seq.SubsamplingX
+	}
+	cols := (fh.MiCols + subX) >> uint(subX)
+	// Edges of one pass never touch each other's samples (the filter length
+	// is bounded by the transform sizes on both sides, hence by the edge
+	// spacing), so each pass splits into concurrent column chunks; the
+	// horizontal pass starts after the whole vertical pass.
+	nw := max(1, min(d.innerThreads(), cols/32))
+	if nw == 1 {
+		lfPlaneCols(d, tab, pix, stride, plane, py0, py1, 0, 0, cols)
+		lfPlaneCols(d, tab, pix, stride, plane, py0, py1, 1, 0, cols)
+		return
+	}
+	for pass := range 2 {
+		var wg sync.WaitGroup
+		for k := 1; k < nw; k++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				lfPlaneCols(d, tab, pix, stride, plane, py0, py1, pass, k*cols/nw, (k+1)*cols/nw)
+			}()
+		}
+		lfPlaneCols(d, tab, pix, stride, plane, py0, py1, pass, 0, cols/nw)
+		wg.Wait()
+	}
+}
+
+// lfPlaneCols filters the edges of one pass in plane 4x4 columns [c0, c1).
+func lfPlaneCols[P pixel.Pixel](d *Decoder, tab *lfLevels, pix []P, stride, plane, py0, py1, pass, c0, c1 int) {
+	fh := &d.fh
 	subX, subY := 0, 0
 	if plane > 0 {
 		subX, subY = d.seq.SubsamplingX, d.seq.SubsamplingY
 	}
-	cols := (fh.MiCols + subX) >> uint(subX)
 	sharp := fh.LoopFilterSharpness
 	bd := d.cur.BitDepth
-	// Pass 0: vertical edges; runs of equal parameters merge down a column.
-	for px := 0; px < cols; px++ {
-		runStart, runLen, runFL, runLvl := 0, 0, 0, 0
-		flush := func() {
-			if runLen > 0 && runLvl > 0 {
-				lf.FilterEdge(pix, runStart*4*stride+px*4, stride, 1, runLen*4, runFL, runLvl, sharp, bd)
+	if pass == 0 {
+		// Vertical edges; runs of equal parameters merge down a column.
+		for px := c0; px < c1; px++ {
+			runStart, runLen, runFL, runLvl := 0, 0, 0, 0
+			flush := func() {
+				if runLen > 0 && runLvl > 0 {
+					lf.FilterEdge(pix, runStart*4*stride+px*4, stride, 1, runLen*4, runFL, runLvl, sharp, bd)
+				}
+				runLen = 0
 			}
-			runLen = 0
+			for py := py0; py < py1; py++ {
+				fl, lvl := lfEdgeParams(d, tab, plane, 0, px, py, subX, subY)
+				if runLen > 0 && (fl != runFL || lvl != runLvl) {
+					flush()
+				}
+				if runLen == 0 {
+					runStart, runFL, runLvl = py, fl, lvl
+				}
+				runLen++
+			}
+			flush()
 		}
-		for py := py0; py < py1; py++ {
-			fl, lvl := lfEdgeParams(d, tab, plane, 0, px, py, subX, subY)
-			if runLen > 0 && (fl != runFL || lvl != runLvl) {
-				flush()
-			}
-			if runLen == 0 {
-				runStart, runFL, runLvl = py, fl, lvl
-			}
-			runLen++
-		}
-		flush()
+		return
 	}
-	// Pass 1: horizontal edges; runs merge along a row.
+	// Horizontal edges; runs merge along a row.
 	for py := py0; py < py1; py++ {
 		runStart, runLen, runFL, runLvl := 0, 0, 0, 0
 		flush := func() {
@@ -196,7 +232,7 @@ func lfPlane[P pixel.Pixel](d *Decoder, tab *lfLevels, pix []P, stride, plane, p
 			}
 			runLen = 0
 		}
-		for px := 0; px < cols; px++ {
+		for px := c0; px < c1; px++ {
 			fl, lvl := lfEdgeParams(d, tab, plane, 1, px, py, subX, subY)
 			if runLen > 0 && (fl != runFL || lvl != runLvl) {
 				flush()

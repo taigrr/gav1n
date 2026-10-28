@@ -118,6 +118,7 @@ type Decoder struct {
 	inflightMax int // frames in flight (copied to workers) // worker-owned copy of the frame's tile data
 	pending     []pendingOut
 	inflight    []*frameTask
+	finished    chan struct{} // signalled (best effort) when a frame task completes
 	wmu         sync.Mutex
 	free        []*Decoder
 	err         error

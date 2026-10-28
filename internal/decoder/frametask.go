@@ -12,6 +12,7 @@ import (
 // frameTask tracks the asynchronous decode of one frame. Reference slots,
 // pending outputs and dependent frames hold references to it.
 type frameTask struct {
+	num    int
 	done   chan struct{}
 	miDone chan struct{} // frame, cdf and mi are valid once closed
 	frame  *Frame
@@ -36,13 +37,16 @@ func newTask() *frameTask {
 }
 
 // publishMI marks frame/cdf/mi as available to dependent frames.
-func (t *frameTask) publishMI() { t.miOnce.Do(func() { close(t.miDone) }) }
+func (t *frameTask) publishMI() {
+	t.miOnce.Do(func() { tlEvent(t.num, "mi", 0); close(t.miDone) })
+}
 
 // publishRows records that luma rows [0, n) of frame are final.
 func (t *frameTask) publishRows(n int) {
 	if int32(n) <= t.rows.Load() {
 		return
 	}
+	tlEvent(t.num, "rows", n)
 	t.mu.Lock()
 	t.rows.Store(int32(n))
 	t.cond.Broadcast()
@@ -161,6 +165,7 @@ func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
 	}
 	d.seenFrameHeader = true
 	task := newTask()
+	task.num = d.frameNum
 	w.task = task
 	for i := range w.refs {
 		w.refs[i].task.acquire()
@@ -212,10 +217,16 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 		task.publishMI()
 		task.publishRows(math.MaxInt32)
 		close(task.done)
+		select {
+		case d.finished <- struct{}{}:
+		default:
+		}
 		task.release()
 		d.putWorker(w)
 	}()
 	fh := &w.fh
+	tlEvent(task.num, "start", 0)
+	defer tlEvent(task.num, "end", 0)
 	waitSlot := func(s int) error {
 		t := w.refs[s].task
 		if t == nil {
@@ -257,10 +268,12 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 		w.cdf.InitNonCoeff()
 		w.cdf.InitCoeff(fh.BaseQIdx)
 	}
+	tlEvent(task.num, "refsok", 0)
 	if err := w.startFrame(); err != nil {
 		task.err = err
 		return
 	}
+	tlEvent(task.num, "sf", 0)
 	decode := w.decodeFrameTiles
 	if w.canPipeline() {
 		decode = w.decodeFramePipelined

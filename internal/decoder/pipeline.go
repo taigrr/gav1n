@@ -59,7 +59,9 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 		}
 		for lfDone < lfTarget {
 			if doLF {
+				t0 := tlStart()
 				d.loopFilterRows(lfDone, lfDone+1)
+				tlSince(task.num, "lf", t0)
 			}
 			lfDone++
 		}
@@ -72,7 +74,9 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 				if !d.cdef.inPlace {
 					d.copyUnitRows(d.cur, d.cdef.dst, cdefDone)
 				}
+				t0 := tlStart()
 				d.cdefRows(cdefDone, cdefDone+1)
+				tlSince(task.num, "cdef", t0)
 			}
 			cdefDone++
 		}
@@ -131,10 +135,12 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 	pcond := sync.NewCond(&pmu)
 	var parseErr error
 	var pwg sync.WaitGroup
+	tlEvent(task.num, "pstart", 0)
 	for tc := 0; tc < cols; tc++ {
 		pwg.Add(1)
 		go func(tc int) {
 			defer pwg.Done()
+			defer tlEvent(task.num, "pend", tc)
 			t := d.tiles[tc]
 			fail := func(err error) {
 				pmu.Lock()
@@ -287,7 +293,10 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 		}
 		for r := rowStart; r < rowEnd; r += sb4 {
 			if parallel {
-				if err := waitRecon(min(r+sb4, rowEnd)); err != nil {
+				t0 := tlStart()
+				err := waitRecon(min(r+sb4, rowEnd))
+				tlSince(task.num, "wrec", t0)
+				if err != nil {
 					reconErr = err
 					break
 				}

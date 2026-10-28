@@ -1,6 +1,8 @@
 package decoder
 
 import (
+	"sync"
+
 	"github.com/taigrr/gav1n/internal/spec"
 )
 
@@ -155,28 +157,49 @@ func (d *Decoder) mfProject(src, dstSign int) bool {
 		curDm[o] = num * int(spec.Div_Mult[o])
 	}
 	cells := d.mf.cells
-	for y8 := 0; y8 < h8; y8++ {
-		refs := smi.MfRefFrames[y8*w8 : (y8+1)*w8]
-		mvs := smi.MfMvs[y8*w8 : (y8+1)*w8]
-		for x8 := 0; x8 < w8; x8++ {
-			col := x8
-			srcRef := refs[col]
-			if srcRef <= spec.INTRA_FRAME {
-				continue
+	// Projections never leave their 8-row group (MAX_OFFSET_HEIGHT == 0),
+	// so groups are independent and run concurrently; the order within a
+	// group is unchanged.
+	groups := (h8 + 7) >> 3
+	nw := max(1, min(d.innerThreads(), groups/2))
+	project := func(y0, y1 int) {
+		for y8 := y0; y8 < y1; y8++ {
+			refs := smi.MfRefFrames[y8*w8 : (y8+1)*w8]
+			mvs := smi.MfMvs[y8*w8 : (y8+1)*w8]
+			for x8 := 0; x8 < w8; x8++ {
+				col := x8
+				srcRef := refs[col]
+				if srcRef <= spec.INTRA_FRAME {
+					continue
+				}
+				refOffset := refOffsets[srcRef]
+				if refOffset == 0 {
+					continue
+				}
+				mv := mvs[col]
+				projMv := projectMv(mv, curDm[refOffset])
+				posY8, posX8, ok := getBlockPosition(x8, y8, dstSign, projMv, h8, w8)
+				if !ok {
+					continue
+				}
+				cells[posY8*w8+posX8] = mfCell{mv: mv, off: refOffset}
 			}
-			refOffset := refOffsets[srcRef]
-			if refOffset == 0 {
-				continue
-			}
-			mv := mvs[col]
-			projMv := projectMv(mv, curDm[refOffset])
-			posY8, posX8, ok := getBlockPosition(x8, y8, dstSign, projMv, h8, w8)
-			if !ok {
-				continue
-			}
-			cells[posY8*w8+posX8] = mfCell{mv: mv, off: refOffset}
 		}
 	}
+	if nw == 1 {
+		project(0, h8)
+		return true
+	}
+	var wg sync.WaitGroup
+	for k := 1; k < nw; k++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			project(min(h8, 8*(k*groups/nw)), min(h8, 8*((k+1)*groups/nw)))
+		}()
+	}
+	project(0, min(h8, 8*(groups/nw)))
+	wg.Wait()
 	return true
 }
 
