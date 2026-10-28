@@ -217,6 +217,7 @@ func New(cfg Config) (*Encoder, error) {
 	s.orderHint = true
 	s.refFrameMvs = true
 	sp := speedPreset(cfg.Speed)
+	applySpeedOverrides(sp, CLISpeedOverrides)
 	applySpeedOverrides(sp, cfg.SpeedOverrides)
 	e.sp = sp
 	s.masked = sp.compound && sp.compTypes
@@ -236,6 +237,7 @@ func New(cfg Config) (*Encoder, error) {
 		return nil, err
 	}
 	s.frameIDs = cfg.FrameIDs && !s.reducedStill
+	s.forceSC, s.forceIntMv = cfg.SeqScreenContent, cfg.SeqIntegerMV
 	e.setupLevel()
 	if cfg.BitDepth == 8 {
 		e.core = newCore[uint8](e, &e.cfg)
@@ -278,8 +280,11 @@ func newCore[P pixel.Pixel](e *Encoder, cfg *Config) *frameEnc[P] {
 		fe.spIntra.modePrune = max(fe.spIntra.modePrune, 4)
 		fe.spIntra.txDepth = max(fe.spIntra.txDepth, 1)
 	}
-	applySpeedOverrides(fe.spInter, cfg.SpeedOverrides)
-	applySpeedOverrides(fe.spIntra, cfg.SpeedOverrides)
+	for _, o := range []string{CLISpeedOverrides, cfg.SpeedOverrides} {
+		applySpeedOverrides(fe.spInter, o)
+		applySpeedOverrides(fe.spIntra, o)
+	}
+	applySpeedOverrides(fe.spIntra, CLIIntraSpeedOverrides)
 	applySpeedOverrides(fe.spIntra, cfg.IntraSpeedOverrides)
 	fe.sp = fe.spInter
 	fe.threads = cfg.Threads
@@ -571,3 +576,8 @@ func StageTimes() [8]time.Duration { return stageTimes }
 // autoTileRowThreads is the number of row threads each automatic tile is
 // sized for (row-MT supplies the remaining parallelism).
 var autoTileRowThreads = 2
+
+// CLISpeedOverrides / CLIIntraSpeedOverrides are applied to every encoder
+// before Config.SpeedOverrides (set by gav1nenc -speed-overrides for
+// experiments; the public API does not expose speed internals).
+var CLISpeedOverrides, CLIIntraSpeedOverrides string

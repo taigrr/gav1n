@@ -58,6 +58,10 @@ type ToolConfig struct {
 	// IntegerMV selects cur_frame_force_integer_mv for inter frames using
 	// screen content tools: 0 off, 1 on.
 	IntegerMV int
+	// SeqScreenContent / SeqIntegerMV fix seq_force_screen_content_tools /
+	// seq_force_integer_mv in the sequence header: 0 select per frame
+	// (default), 1 forced on, 2 forced off.
+	SeqScreenContent, SeqIntegerMV int
 	// NoOrderHint codes the sequence with enable_order_hint = 0 (no skip
 	// mode, distance compound or temporal MV projection).
 	NoOrderHint bool

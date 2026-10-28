@@ -50,12 +50,15 @@ type seqParams struct {
 	samplePos      int
 	opIdc          []int // operating_point_idc per operating point
 	frameIDs       bool  // frame_id_numbers_present_flag
-	tier           int   // seq_tier of every operating point
-	timing         bool  // timing_info_present_flag
-	unitsPerTick   int   // num_units_in_display_tick
-	timeScale      int
-	decoderModel   bool // decoder_model_info_present_flag
-	displayDelay   int  // initial_display_delay_minus_1 + 1 (0 = not signalled)
+	// seq_force_screen_content_tools / seq_force_integer_mv: 0 SELECT
+	// (signalled per frame), 1 forced on, 2 forced off
+	forceSC, forceIntMv int
+	tier                int  // seq_tier of every operating point
+	timing              bool // timing_info_present_flag
+	unitsPerTick        int  // num_units_in_display_tick
+	timeScale           int
+	decoderModel        bool // decoder_model_info_present_flag
+	displayDelay        int  // initial_display_delay_minus_1 + 1 (0 = not signalled)
 	seqExt
 }
 
@@ -143,8 +146,16 @@ func (s *seqParams) write() []byte {
 			w.Bool(s.jntComp)
 			w.Bool(s.refFrameMvs)
 		}
-		w.Bit(1) // seq_choose_screen_content_tools (SELECT)
-		w.Bit(1) // seq_choose_integer_mv (SELECT)
+		w.Bool(s.forceSC == 0) // seq_choose_screen_content_tools
+		if s.forceSC != 0 {
+			w.Bool(s.forceSC == 1) // seq_force_screen_content_tools
+		}
+		if s.forceSC != 2 {
+			w.Bool(s.forceIntMv == 0) // seq_choose_integer_mv
+			if s.forceIntMv != 0 {
+				w.Bool(s.forceIntMv == 1) // seq_force_integer_mv
+			}
+		}
 		if s.orderHint {
 			w.F(s.orderHintBits-1, 3)
 		}
@@ -391,9 +402,11 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 		}
 	}
 	w.Bool(f.disableCDFUpd)
-	w.Bool(f.allowSC) // allow_screen_content_tools
-	if f.allowSC {
-		w.Bool(f.forceIntMv) // force_integer_mv (seq_force_integer_mv = SELECT)
+	if s.forceSC == 0 {
+		w.Bool(f.allowSC) // allow_screen_content_tools
+	}
+	if f.allowSC && (s.forceIntMv == 0 || s.forceSC == 2) {
+		w.Bool(f.forceIntMv) // force_integer_mv
 	}
 	if s.frameIDs && !s.reducedStill {
 		w.F(f.frameID, frameIDBits) // current_frame_id

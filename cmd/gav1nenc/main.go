@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/taigrr/gav1n/internal/encoder"
 	"io"
 	"log"
 	"math"
@@ -76,6 +77,8 @@ func main() {
 	frameIDs := flag.Bool("frame-ids", false, "signal frame id numbers")
 	sbSize := flag.Int("sb-size", 64, "superblock size: 64 or 128")
 	fwdKF := flag.Bool("enable-fwd-kf", false, "forward key frames")
+	speedOv := flag.String("speed-overrides", "", "experiments: speed preset overrides key=value,... (internal speed features)")
+	speedOvIntra := flag.String("intra-speed-overrides", "", "experiments: speed overrides for intra frames")
 	annexb := flag.Bool("annexb", false, "write an Annex B bitstream (length-delimited temporal units, no IVF)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
@@ -250,6 +253,7 @@ func main() {
 		}
 		opts.Pass = 2
 	}
+	encoder.CLISpeedOverrides, encoder.CLIIntraSpeedOverrides = *speedOv, *speedOvIntra
 	enc, err := gav1n.NewEncoder(opts)
 	if err != nil {
 		log.Fatal(err)

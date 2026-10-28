@@ -791,7 +791,13 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.setFrameGrain(fp, d)
 	fp.allowIntrabc = fp.frameIsIntra && fp.allowSC && fp.superresDenom == 0 && !e.cfg.NoIntraBC
-	if fp.allowSC && !fp.frameIsIntra && e.cfg.IntegerMV == 1 {
+	if s := &e.seq; s.forceSC != 2 && s.forceIntMv != 0 {
+		// sequence-level force_integer_mv
+		fp.forceIntMv = fp.allowSC && s.forceIntMv == 1
+		if fp.forceIntMv && !fp.frameIsIntra {
+			fp.highPrecMv = false
+		}
+	} else if fp.allowSC && !fp.frameIsIntra && e.cfg.IntegerMV == 1 {
 		fp.forceIntMv = true
 		fp.highPrecMv = false
 	}

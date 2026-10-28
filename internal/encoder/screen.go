@@ -57,6 +57,12 @@ func countColorsUpTo[P interface{ ~uint8 | ~uint16 }](pix []P, stride, limit int
 // decideScreen updates the encoder-level screen content decision on key
 // frames and returns allow_screen_content_tools for the frame.
 func (e *Encoder) decideScreen(pic *Picture, key bool) bool {
+	switch e.seq.forceSC {
+	case 1:
+		return true
+	case 2:
+		return false
+	}
 	if key {
 		switch screenMode {
 		case 1:
