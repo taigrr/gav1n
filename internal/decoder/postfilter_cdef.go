@@ -1,6 +1,8 @@
 package decoder
 
 import (
+	"sync"
+
 	"github.com/taigrr/gav1n/internal/dsp/cdef"
 	"github.com/taigrr/gav1n/internal/pixel"
 	"github.com/taigrr/gav1n/internal/spec"
@@ -29,13 +31,23 @@ type cdefState struct {
 	active  bool
 	inPlace bool
 	dst     *Frame
-	pad     [3][]uint16
 	padW    [3]int
 	above   [3][]uint16 // pre-CDEF last 2 rows of the previous 64-row unit
 	next    [3][]uint16
-	left    [3][]uint16 // pre-CDEF last 2 columns of the previous unit
-	nextL   [3][]uint16
 	lineW   [3]int
+	// ws[k] is the scratch of the k-th column chunk of a unit row. Chunks
+	// run concurrently; ws[0] is used when a row is processed serially.
+	ws []cdefScratch
+}
+
+// cdefScratch is the scratch of one sequential run of units along a row.
+type cdefScratch struct {
+	pad  [3][]uint16
+	left [3][]uint16 // pre-CDEF last 2 columns of the previous unit
+	// right holds the pre-CDEF first Border columns of the unit after the
+	// chunk (in-place mode), which a concurrent chunk may already filter.
+	right    [3][]uint16
+	hasRight bool
 }
 
 // cdefFrame applies the CDEF process (7.15) to the whole frame and returns
@@ -83,6 +95,10 @@ func (d *Decoder) cdefBegin() bool {
 			}
 		}
 	}
+	nw := cdefChunks(d)
+	for len(cs.ws) < nw {
+		cs.ws = append(cs.ws, cdefScratch{})
+	}
 	for p := 0; p < src.NumPlanes; p++ {
 		sx, sy := 0, 0
 		if p > 0 {
@@ -90,13 +106,16 @@ func (d *Decoder) cdefBegin() bool {
 		}
 		uw, uh := 64>>uint(sx), 64>>uint(sy)
 		cs.padW[p] = uw + 2*cdef.Border
-		cs.pad[p] = resize(cs.pad[p], cs.padW[p]*(uh+2*cdef.Border))
 		lw := ((((fh.MiCols + 15) &^ 15) * spec.MI_SIZE) >> uint(sx)) + 2*cdef.Border
 		cs.lineW[p] = lw
 		cs.above[p] = resize(cs.above[p], 2*lw)
 		cs.next[p] = resize(cs.next[p], 2*lw)
-		cs.left[p] = resize(cs.left[p], 2*uh)
-		cs.nextL[p] = resize(cs.nextL[p], 2*uh)
+		for k := range cs.ws[:nw] {
+			ws := &cs.ws[k]
+			ws.pad[p] = resize(ws.pad[p], cs.padW[p]*(uh+2*cdef.Border))
+			ws.left[p] = resize(ws.left[p], 2*uh)
+			ws.right[p] = resize(ws.right[p], cdef.Border*uh)
+		}
 	}
 	return true
 }
@@ -154,9 +173,7 @@ func cdefRowsT[P pixel.Pixel](d *Decoder, src, dst [3][]P, r0, r1 int) {
 				}
 			}
 		}
-		for sbc := range sbCols {
-			cdefUnit(d, src, dst, sbr, sbc)
-		}
+		cdefRowChunks(d, src, dst, sbr, sbCols)
 		if cs.inPlace {
 			cs.above, cs.next = cs.next, cs.above
 		}
@@ -178,7 +195,7 @@ func (f *Frame) subYFor(p int) int {
 }
 
 // buildPad fills the padded pre-CDEF source of one 64x64 unit for plane p.
-func buildPad[P pixel.Pixel](d *Decoder, src []P, p, sbr, sbc int) {
+func buildPad[P pixel.Pixel](d *Decoder, ws *cdefScratch, useRight bool, src []P, p, sbr, sbc int) {
 	fh := &d.fh
 	cs := &d.cdef
 	f := d.cur
@@ -188,7 +205,7 @@ func buildPad[P pixel.Pixel](d *Decoder, src []P, p, sbr, sbc int) {
 	H := (fh.MiRows * spec.MI_SIZE) >> uint(sy)
 	X0, Y0 := sbc*uw, sbr*uh
 	pw := cs.padW[p]
-	pad := cs.pad[p]
+	pad := ws.pad[p]
 	stride := f.Stride[p]
 	B := cdef.Border
 	// Columns [xa, xb) in pad coordinates are inside the frame region.
@@ -220,21 +237,30 @@ func buildPad[P pixel.Pixel](d *Decoder, src []P, p, sbr, sbc int) {
 		lo := xa
 		if cs.inPlace && y < uh && xa < B {
 			// Left columns come from the saved pre-CDEF buffer.
-			lb := cs.left[p][y*2:]
+			lb := ws.left[p][y*2:]
 			for i := xa; i < B; i++ {
 				pr[i] = lb[i]
 			}
 			lo = B
 		}
-		seg := row[s+lo : s+xb]
-		dr := pr[lo:xb]
+		hi := xb
+		if useRight && y < uh && xb > B+uw {
+			// Right columns come from the saved pre-CDEF buffer.
+			rb := ws.right[p][y*B:]
+			for i := B + uw; i < xb; i++ {
+				pr[i] = rb[i-B-uw]
+			}
+			hi = B + uw
+		}
+		seg := row[s+lo : s+hi]
+		dr := pr[lo:hi]
 		for i, v := range seg {
 			dr[i] = uint16(v)
 		}
 	}
 }
 
-func cdefUnit[P pixel.Pixel](d *Decoder, src, dst [3][]P, sbr, sbc int) {
+func cdefUnit[P pixel.Pixel](d *Decoder, ws *cdefScratch, useRight bool, src, dst [3][]P, sbr, sbc int) {
 	fh := &d.fh
 	cs := &d.cdef
 	f := d.cur
@@ -260,15 +286,15 @@ func cdefUnit[P pixel.Pixel](d *Decoder, src, dst [3][]P, sbr, sbc int) {
 	}
 	if !hasWork {
 		if cs.inPlace {
-			cdefSaveLeft(d, src, sbr, sbc)
+			cdefSaveLeft(d, ws, src, sbr, sbc)
 		}
 		return
 	}
 	for p := range numPlanes {
-		buildPad(d, src[p], p, sbr, sbc)
+		buildPad(d, ws, useRight, src[p], p, sbr, sbc)
 	}
 	if cs.inPlace {
-		cdefSaveLeft(d, src, sbr, sbc)
+		cdefSaveLeft(d, ws, src, sbr, sbc)
 	}
 	bd := f.BitDepth
 	csh := bd - 8
@@ -293,7 +319,7 @@ func cdefUnit[P pixel.Pixel](d *Decoder, src, dst [3][]P, sbr, sbc int) {
 				dir = yDir
 			}
 			priStr = cdef.PriStrength(priStr, variance)
-			cdef.Filter(dst[0], y0*f.Stride[0]+x0, f.Stride[0], cs.pad[0], po, pw,
+			cdef.Filter(dst[0], y0*f.Stride[0]+x0, f.Stride[0], ws.pad[0], po, pw,
 				8, 8, priStr, secStr, fh.CdefDamping+csh, dir, bd)
 			if numPlanes == 1 {
 				continue
@@ -309,7 +335,7 @@ func cdefUnit[P pixel.Pixel](d *Decoder, src, dst [3][]P, sbr, sbc int) {
 			pwc := cs.padW[1]
 			pc := ((ly>>uint(subY))+B)*pwc + (lx >> uint(subX)) + B
 			for p := 1; p < 3; p++ {
-				cdef.Filter(dst[p], yc*f.Stride[p]+xc, f.Stride[p], cs.pad[p], pc, pwc,
+				cdef.Filter(dst[p], yc*f.Stride[p]+xc, f.Stride[p], ws.pad[p], pc, pwc,
 					w, h, priStr, secStr, fh.CdefDamping+csh-1, dir, bd)
 			}
 		}
@@ -319,9 +345,8 @@ func cdefUnit[P pixel.Pixel](d *Decoder, src, dst [3][]P, sbr, sbc int) {
 // cdefSaveLeft stores the pre-CDEF rightmost two columns of a unit for use
 // as the left border of the next unit (in-place mode only). It must run
 // before the unit is filtered.
-func cdefSaveLeft[P pixel.Pixel](d *Decoder, src [3][]P, sbr, sbc int) {
+func cdefSaveLeft[P pixel.Pixel](d *Decoder, ws *cdefScratch, src [3][]P, sbr, sbc int) {
 	fh := &d.fh
-	cs := &d.cdef
 	f := d.cur
 	for p := range f.NumPlanes {
 		sx, sy := f.subXFor(p), f.subYFor(p)
@@ -332,12 +357,91 @@ func cdefSaveLeft[P pixel.Pixel](d *Decoder, src [3][]P, sbr, sbc int) {
 		if x+2 > W {
 			continue // the next unit does not exist
 		}
-		lb := cs.left[p]
+		lb := ws.left[p]
 		st := f.Stride[p]
 		for y := range min(uh, H-sbr*uh) {
 			o := (sbr*uh+y)*st + x
 			lb[2*y] = uint16(src[p][o])
 			lb[2*y+1] = uint16(src[p][o+1])
+		}
+	}
+}
+
+// cdefChunks is the number of column chunks a unit row is split into.
+func cdefChunks(d *Decoder) int {
+	sbCols := (d.fh.MiCols + 15) >> 4
+	return max(1, min(d.innerThreads(), sbCols/4))
+}
+
+// cdefRowChunks filters the units of one row, splitting the row into
+// column chunks that run concurrently. In place, a chunk's first unit needs
+// the pre-CDEF right columns of the unit before it and its last unit the
+// pre-CDEF left columns of the unit after it; both are saved before the
+// chunks start, so every chunk reads exactly what the serial order reads.
+func cdefRowChunks[P pixel.Pixel](d *Decoder, src, dst [3][]P, sbr, sbCols int) {
+	cs := &d.cdef
+	nw := min(cdefChunks(d), len(cs.ws))
+	if nw <= 1 {
+		ws := &cs.ws[0]
+		ws.hasRight = false
+		for sbc := range sbCols {
+			cdefUnit(d, ws, false, src, dst, sbr, sbc)
+		}
+		return
+	}
+	start := func(k int) int { return k * sbCols / nw }
+	for k := range nw {
+		ws := &cs.ws[k]
+		ws.hasRight = false
+		if !cs.inPlace {
+			continue
+		}
+		if k > 0 {
+			cdefSaveLeft(d, ws, src, sbr, start(k)-1)
+		}
+		if k < nw-1 {
+			cdefSaveRight(d, ws, src, sbr, start(k+1))
+			ws.hasRight = true
+		}
+	}
+	var wg sync.WaitGroup
+	run := func(k int) {
+		ws := &cs.ws[k]
+		s, e := start(k), start(k+1)
+		for sbc := s; sbc < e; sbc++ {
+			cdefUnit(d, ws, ws.hasRight && sbc == e-1, src, dst, sbr, sbc)
+		}
+	}
+	for k := 1; k < nw; k++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run(k)
+		}()
+	}
+	run(0)
+	wg.Wait()
+}
+
+// cdefSaveRight stores the pre-CDEF first Border columns of unit sbc.
+func cdefSaveRight[P pixel.Pixel](d *Decoder, ws *cdefScratch, src [3][]P, sbr, sbc int) {
+	fh := &d.fh
+	f := d.cur
+	B := cdef.Border
+	for p := range f.NumPlanes {
+		sx, sy := f.subXFor(p), f.subYFor(p)
+		uw, uh := 64>>uint(sx), 64>>uint(sy)
+		W := (fh.MiCols * spec.MI_SIZE) >> uint(sx)
+		H := (fh.MiRows * spec.MI_SIZE) >> uint(sy)
+		x := sbc * uw
+		n := min(B, W-x)
+		rb := ws.right[p]
+		st := f.Stride[p]
+		for y := range min(uh, H-sbr*uh) {
+			o := (sbr*uh+y)*st + x
+			for i := range n {
+				rb[y*B+i] = uint16(src[p][o+i])
+			}
 		}
 	}
 }

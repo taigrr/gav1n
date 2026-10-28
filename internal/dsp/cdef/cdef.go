@@ -18,6 +18,9 @@ func floorLog2(v int) int { return bits.Len(uint(v)) - 1 }
 // Direction implements the CDEF direction process (7.15.2) for the 8x8
 // luma block whose top-left sample is px[off].
 func Direction[P pixel.Pixel](px []P, off, stride, bitDepth int) (dir, variance int) {
+	if d, v, ok := directionSIMD(px, off, stride, bitDepth); ok {
+		return d, v
+	}
 	var cost [8]int
 	var partial [8][15]int
 	sh := uint(bitDepth - 8)

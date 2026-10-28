@@ -34,6 +34,10 @@ func filterSIMD[P pixel.Pixel](dst []P, dstOff, dstStride int, src []uint16, src
 	eight := archsimd.BroadcastInt16x8(8)
 	rowsPer := 8 / w
 	hasPri, hasSec := pr.priStr != 0, pr.secStr != 0
+	// As in libaom, the min/max clamp only matters when both primary and
+	// secondary taps are active; with one kind of tap the result already
+	// lies within the neighbourhood range.
+	clip := hasPri && hasSec
 	var out [8]int16
 	// Primary taps (t=0) for k=0,1 and both signs; secondary taps t=1,2.
 	po := [4]int{offs[0], -offs[0], offs[1], -offs[1]}
@@ -42,23 +46,34 @@ func filterSIMD[P pixel.Pixel](dst []P, dstOff, dstStride int, src []uint16, src
 		o := srcOff + i*srcStride
 		x := loadRows(src, o, srcStride, w)
 		sum, mx, mn := zero, x, x
-		for j, d := range po {
-			p := loadRows(src, o+d, srcStride, w)
-			if hasPri {
+		if clip {
+			for j, d := range po {
+				p := loadRows(src, o+d, srcStride, w)
+				sum = sum.Add(vconstrain(p.Sub(x), priThr, priAdj, zero).Mul(priTap[j>>1]))
+				mx = mx.Max(p.Masked(p.NotEqual(vl)))
+				mn = mn.Min(p)
+			}
+			for j, d := range so {
+				p := loadRows(src, o+d, srcStride, w)
+				sum = sum.Add(vconstrain(p.Sub(x), secThr, secAdj, zero).Mul(secTap[(j>>1)&1]))
+				mx = mx.Max(p.Masked(p.NotEqual(vl)))
+				mn = mn.Min(p)
+			}
+		} else if hasPri {
+			for j, d := range po {
+				p := loadRows(src, o+d, srcStride, w)
 				sum = sum.Add(vconstrain(p.Sub(x), priThr, priAdj, zero).Mul(priTap[j>>1]))
 			}
-			mx = mx.Max(p.Masked(p.NotEqual(vl)))
-			mn = mn.Min(p)
-		}
-		for j, d := range so {
-			p := loadRows(src, o+d, srcStride, w)
-			if hasSec {
+		} else if hasSec {
+			for j, d := range so {
+				p := loadRows(src, o+d, srcStride, w)
 				sum = sum.Add(vconstrain(p.Sub(x), secThr, secAdj, zero).Mul(secTap[(j>>1)&1]))
 			}
-			mx = mx.Max(p.Masked(p.NotEqual(vl)))
-			mn = mn.Min(p)
 		}
-		y := x.Add(sra16(sum.Add(eight).Add(sra16(sum, sh15)), sh4)).Max(mn).Min(mx)
+		y := x.Add(sra16(sum.Add(eight).Add(sra16(sum, sh15)), sh4))
+		if clip {
+			y = y.Max(mn).Min(mx)
+		}
 		do := dstOff + i*dstStride
 		if storeOut(dst, do, dstStride, w, y) {
 			continue

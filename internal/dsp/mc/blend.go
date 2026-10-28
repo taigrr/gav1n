@@ -3,6 +3,10 @@ package mc
 import "github.com/taigrr/gav1n/internal/pixel"
 
 func storeRow[P pixel.Pixel](dst []P, src []int32) {
+	// src is already clipped to the pixel range, so Put is a plain store.
+	if putSIMD(dst, 0, src, 0, len(src), 1, 16) {
+		return
+	}
 	for i, v := range src {
 		dst[i] = P(v)
 	}
