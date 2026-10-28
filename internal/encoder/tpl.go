@@ -152,18 +152,45 @@ func tplAnalysis(sc *srcCache, frames []*Picture, order []tplFrame, w, h, bitDep
 		}
 		inOrder[order[i].disp] = true
 	}
+	// Frames only read their references' finished recon, so each frame is
+	// coded as soon as its references are done (independent frames of a
+	// layer run concurrently); states are created up front in coding order.
+	var seq []*tplFrameState
 	for _, f := range order {
 		for _, rd := range f.refs {
 			if !inOrder[rd] && t.frames[rd] == nil {
 				fs := newState(tplFrame{disp: rd, q: f.q}, false)
 				t.frames[rd] = fs
-				t.codeFrame(fs)
+				seq = append(seq, fs)
 			}
 		}
 		fs := newState(f, true)
 		t.frames[f.disp] = fs
-		t.codeFrame(fs)
+		seq = append(seq, fs)
 	}
+	done := make(map[*tplFrameState]chan struct{}, len(seq))
+	for _, fs := range seq {
+		done[fs] = make(chan struct{})
+	}
+	var wg sync.WaitGroup
+	for _, fs := range seq {
+		var deps []chan struct{}
+		for _, rd := range fs.f.refs {
+			if r := t.frames[rd]; r != nil && r != fs {
+				deps = append(deps, done[r])
+			}
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, d := range deps {
+				<-d
+			}
+			t.codeFrame(fs)
+			close(done[fs])
+		}()
+	}
+	wg.Wait()
 	for i := len(order) - 1; i >= 0; i-- {
 		t.propagate(t.frames[order[i].disp])
 	}

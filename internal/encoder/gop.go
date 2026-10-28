@@ -136,7 +136,11 @@ func (e *Encoder) Flush() ([]Packet, error) {
 	if e.rcs.pass1 {
 		return nil, nil
 	}
-	return e.flushQueue()
+	out, err := e.flushQueue()
+	if err != nil || e.pipe == nil {
+		return out, err
+	}
+	return e.drainPipe(out, true)
 }
 
 // EncodeFrame encodes pic as the next frame in low-delay order and returns
@@ -209,6 +213,10 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 		g.prevSrc = &src
 	}
 	if len(q) == 0 {
+		if key != nil && e.pipe != nil {
+			e.dispatch(e.planFrame(&key.pic, key.pts, key.disp, true, true, 0))
+			return e.drainPipe(out, false)
+		}
 		if key != nil {
 			pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
 			if err != nil {
@@ -235,15 +243,21 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 		stageTimes[4] += time.Since(tt)
 		return e.codeGroupRC(out, key, keyDelta, plan, q, pics)
 	}
+	pipe := e.pipelineOn()
 	if key != nil {
 		e.qDelta, e.keyTPL = keyDelta, e.tplActive
 		e.tplMapCur, e.tplKeyMap = e.tplKeyMap, nil
-		pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
-		e.keyTPL = false
-		if err != nil {
-			return nil, err
+		if pipe {
+			e.dispatch(e.planFrame(&key.pic, key.pts, key.disp, true, true, 0))
+		} else {
+			pk, err := e.codeShown(&key.pic, key.pts, key.disp, true)
+			if err != nil {
+				e.keyTPL = false
+				return nil, err
+			}
+			out = append(out, pk)
 		}
-		out = append(out, pk)
+		e.keyTPL = false
 	}
 	e.applyTF(sc, plan, pics)
 	stageTimes[4] += time.Since(tt)
@@ -261,6 +275,17 @@ func (e *Encoder) flushQueue() ([]Packet, error) {
 			jobs = append(jobs, e.planFrame(pics[st.idx], it.pts, it.disp, false, true, st.layer))
 		}
 	}
+	if pipe {
+		for _, j := range jobs {
+			e.dispatch(j)
+		}
+		e.qDelta = 0
+		e.tplMapCur = nil
+		e.tplActive = false
+		last := copyPicture(&q[len(q)-1].pic)
+		g.prevSrc = &last
+		return e.drainPipe(out, false)
+	}
 	return e.finishJobs(out, jobs, q)
 }
 
@@ -277,8 +302,8 @@ func (e *Encoder) applyTF(sc *srcCache, plan []planStep, pics []*Picture) {
 			lo := max(0, st.idx-k)
 			hi := min(n, st.idx+k+1)
 			frames := orig[lo:hi]
-			if f := temporalFilter(sc, frames, st.idx-lo, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
-				e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.baseQ(), e.cfg.Speed); f != nil {
+			if f := temporalFilterN(sc, frames, st.idx-lo, e.cfg.Width, e.cfg.Height, e.seq.subX, e.seq.subY,
+				e.seq.numPlanes, e.cfg.BitDepth, e.tfStrength(), e.baseQ(), e.cfg.Speed, e.auxWorkers(2)); f != nil {
 				pics[st.idx] = f
 			}
 		}
@@ -386,7 +411,7 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 			coded = append(coded, d)
 		}
 	}
-	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.baseQ(), e.cfg.Speed, e.cfg.Threads)
+	res := tplAnalysis(sc, frames, order, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, e.baseQ(), e.cfg.Speed, e.auxWorkers(4))
 	e.tplActive = true
 	keyDelta := 0
 	for i, si := range steps {
@@ -937,3 +962,22 @@ func (e *Encoder) tfMaxLayer() int {
 }
 
 var tplPastRefs = envPct("GAV1N_TPLPAST", 3)
+
+// workerThreads is the configured thread count (GOMAXPROCS when unset).
+func (e *Encoder) workerThreads() int {
+	if e.cfg.Threads > 0 {
+		return e.cfg.Threads
+	}
+	return runtime.GOMAXPROCS(0)
+}
+
+// serialStages (bitmask: 1 CDEF, 2 temporal filter, 4 TPL) forces stages
+// back to one goroutine; tests use it to check the parallel paths.
+var serialStages int
+
+func (e *Encoder) auxWorkers(stage int) int {
+	if serialStages&stage != 0 {
+		return 1
+	}
+	return e.workerThreads()
+}

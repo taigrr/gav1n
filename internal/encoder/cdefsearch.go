@@ -25,6 +25,7 @@ type cdefInput[P pixel.Pixel] struct {
 	numPlanes int
 	bitDepth  int
 	skip      func(miRow, miCol int) bool
+	workers   int // goroutines for search and application (<= 1: serial)
 }
 
 // cdefResult holds the frame CDEF parameters chosen by cdefSearch.
@@ -33,6 +34,7 @@ type cdefResult struct {
 	bits    int
 	y, uv   [8][2]int
 	idx     []int8
+	ctx     *cdefCtx // pre-filter state of the searched frame, reused by cdefApply
 }
 
 type cdefBlock struct {
@@ -71,21 +73,24 @@ func newCdefCtx[P pixel.Pixel](in *cdefInput[P]) *cdefCtx {
 			pad[i] = cdef.VeryLarge
 		}
 		rec, st := in.rec[p], in.recStride[p]
-		for y := range H {
-			row := rec[y*st : y*st+W]
-			dr := pad[(y+B)*pw+B:]
-			for x, v := range row {
-				dr[x] = uint16(v)
+		parFor((H+63)/64, in.workers, func(i int) {
+			for y := i * 64; y < min(H, i*64+64); y++ {
+				row := rec[y*st : y*st+W]
+				dr := pad[(y+B)*pw+B:]
+				for x, v := range row {
+					dr[x] = uint16(v)
+				}
 			}
-		}
+		})
 		ctx.pad[p], ctx.padW[p] = pad, pw
 	}
 	skipAt := func(r, c int) bool {
 		return in.skip(min(r, in.miRows-1), min(c, in.miCols-1))
 	}
 	ctx.blocks = make([][]cdefBlock, ctx.fbRows*ctx.fbCols)
-	for fr := range ctx.fbRows {
-		for fc := range ctx.fbCols {
+	parFor(ctx.fbRows*ctx.fbCols, in.workers, func(fi int) {
+		fr, fc := fi/ctx.fbCols, fi%ctx.fbCols
+		{
 			var bl []cdefBlock
 			for r := fr * 16; r < min(fr*16+16, in.miRows); r += 2 {
 				for c := fc * 16; c < min(fc*16+16, in.miCols); c += 2 {
@@ -98,7 +103,7 @@ func newCdefCtx[P pixel.Pixel](in *cdefInput[P]) *cdefCtx {
 			}
 			ctx.blocks[fr*ctx.fbCols+fc] = bl
 		}
-	}
+	})
 	return ctx
 }
 
@@ -130,15 +135,20 @@ func filterBlock[P, D pixel.Pixel](ctx *cdefCtx, in *cdefInput[P], dst []D, dstO
 // cdefApply applies CDEF with the parameters in res to in.rec in place,
 // producing exactly the decoder's CdefFrame.
 func cdefApply[P pixel.Pixel](in *cdefInput[P], res *cdefResult) {
-	ctx := newCdefCtx(in)
+	ctx := res.ctx
+	if ctx == nil {
+		ctx = newCdefCtx(in)
+	}
+	res.ctx = nil
 	cdefApplyCtx(ctx, in, res)
 }
 
 func cdefApplyCtx[P pixel.Pixel](ctx *cdefCtx, in *cdefInput[P], res *cdefResult) {
-	for fb, bl := range ctx.blocks {
+	parFor(len(ctx.blocks), in.workers, func(fb int) {
+		bl := ctx.blocks[fb]
 		idx := int(res.idx[fb])
 		if idx < 0 {
-			continue
+			return
 		}
 		for i := range bl {
 			b := &bl[i]
@@ -153,7 +163,7 @@ func cdefApplyCtx[P pixel.Pixel](ctx *cdefCtx, in *cdefInput[P], res *cdefResult
 				filterBlock(ctx, in, in.rec[p], off, st, p, b, s[0], s[1], res.damping)
 			}
 		}
-	}
+	})
 }
 
 func cdefCandidates(speed int) [][2]int {
@@ -188,10 +198,11 @@ func cdefDampings(speed int) []int {
 // cdefSSE returns, for every coded filter block, the SSE of luma and of
 // both chroma planes after filtering with each candidate.
 func cdefSSE[P pixel.Pixel](ctx *cdefCtx, in *cdefInput[P], fbs []int, cands [][2]int, damping int) (sy, su [][]int64) {
-	var tmp [64]uint16
 	sy = make([][]int64, len(fbs))
 	su = make([][]int64, len(fbs))
-	for k, fb := range fbs {
+	parFor(len(fbs), in.workers, func(k int) {
+		var tmp [64]uint16
+		fb := fbs[k]
 		sy[k] = make([]int64, len(cands))
 		su[k] = make([]int64, len(cands))
 		for i := range ctx.blocks[fb] {
@@ -227,7 +238,7 @@ func cdefSSE[P pixel.Pixel](ctx *cdefCtx, in *cdefInput[P], fbs []int, cands [][
 				}
 			}
 		}
-	}
+	})
 	return
 }
 
@@ -295,7 +306,7 @@ func cdefSelect(sy, su [][]int64, nc, n int) (ys, us []int, total int64) {
 // minimizing J = SSE<<13 + lambda*bits*512 (libaom pickcdef.c style).
 func cdefSearch[P pixel.Pixel](in *cdefInput[P], lambda int64, speed int) cdefResult {
 	ctx := newCdefCtx(in)
-	res := cdefResult{damping: 3, idx: make([]int8, len(ctx.blocks))}
+	res := cdefResult{damping: 3, idx: make([]int8, len(ctx.blocks)), ctx: ctx}
 	var fbs []int
 	for fb, bl := range ctx.blocks {
 		res.idx[fb] = -1

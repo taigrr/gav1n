@@ -99,6 +99,7 @@ type Encoder struct {
 	keyTPL    bool
 	dpbRefs   [8]any
 	cores     []frameCore
+	pipe      *jobPipe // cross-GOP job pipeline (pipeline.go), nil when off
 	aqs       aqEncState
 	tplMapCur *tplMap
 	tplKeyMap *tplMap

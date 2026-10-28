@@ -331,6 +331,11 @@ var (
 // block error, MV length, estimated noise, qindex and strength.
 // sc may be nil. speed >= 8 uses a smaller search range and 1/4-pel MVs.
 func temporalFilter(sc *srcCache, frames []*Picture, center, w, h, subX, subY, numPlanes, bitDepth, strength, qIndex, speed int) *Picture {
+	return temporalFilterN(sc, frames, center, w, h, subX, subY, numPlanes, bitDepth, strength, qIndex, speed, 1)
+}
+
+// temporalFilterN is temporalFilter on up to workers goroutines.
+func temporalFilterN(sc *srcCache, frames []*Picture, center, w, h, subX, subY, numPlanes, bitDepth, strength, qIndex, speed, workers int) *Picture {
 	if sc == nil {
 		sc = newSrcCache(w, h, subX, subY)
 		defer sc.release()
@@ -407,21 +412,30 @@ func temporalFilter(sc *srcCache, frames []*Picture, center, w, h, subX, subY, n
 
 	const bsz = tfBlock
 	const wb = bsz + 4
-	var scratch [bsz * bsz]uint16
-	var pred [3][bsz * bsz]uint16
-	var diff2 [3][wb * wb]uint32
-	var hsum [wb * bsz]uint32
-
+	refs := make([][3]*padPlane, len(frames))
+	refsDS := make([]*padPlane, len(frames))
 	for fi := range frames {
 		if fi == center {
 			continue
 		}
-		var ref [3]*padPlane
 		for p := 0; p < numPlanes; p++ {
-			ref[p] = sc.plane(frames[fi], p)
+			refs[fi][p] = sc.plane(frames[fi], p)
 		}
-		refDS := sc.lumaDS(frames[fi])
-		for by := 0; by < h; by += bsz {
+		refsDS[fi] = sc.lumaDS(frames[fi])
+	}
+	// Block rows own disjoint accumulator rows and the accumulation is
+	// integer, so rows run in parallel with results identical to serial.
+	parFor((h+bsz-1)/bsz, workers, func(bri int) {
+		var scratch [bsz * bsz]uint16
+		var pred [3][bsz * bsz]uint16
+		var diff2 [3][wb * wb]uint32
+		var hsum [wb * bsz]uint32
+		by := bri * bsz
+		for fi := range frames {
+			if fi == center {
+				continue
+			}
+			ref, refDS := refs[fi], refsDS[fi]
 			for bx := 0; bx < w; bx += bsz {
 				bw, bh := min(bsz, w-bx), min(bsz, h-by)
 				mx8, my8, sse := motionSearch(cur[0], ref[0], curDS, refDS, bx, by, bw, bh, rng, steps, scratch[:])
@@ -527,7 +541,7 @@ func temporalFilter(sc *srcCache, frames []*Picture, center, w, h, subX, subY, n
 				}
 			}
 		}
-	}
+	})
 	maxV := uint32(1)<<bitDepth - 1
 	for p := 0; p < numPlanes; p++ {
 		a := accAll[offs[p]:offs[p+1]]
