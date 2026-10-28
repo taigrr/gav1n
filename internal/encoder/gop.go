@@ -129,6 +129,13 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 			g.pendingKey = &queuedPic{pic: copyPicture(pic), pts: pts, disp: d}
 			return out, nil
 		}
+		if e.pipe != nil {
+			// the key frame is coded synchronously on e.core, which the
+			// pipeline's jobs may still be using
+			if out, err = e.drainPipe(out, true); err != nil {
+				return nil, err
+			}
+		}
 		pk, err := e.codeShown(pic, pts, d, true)
 		if err != nil {
 			return nil, err
@@ -640,6 +647,7 @@ type frameJob struct {
 	rcDone    bool // rate control already accounted the frame
 	tid       int  // temporal layer (scalable streams)
 	sid       int  // spatial layer
+	frameID   int  // show_existing: display_frame_id
 }
 
 func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
@@ -886,7 +894,8 @@ func (e *Encoder) planShowExisting(pts int64, d int) *frameJob {
 	}
 	g.dpb[slot].pending = false
 	g.tuIdx++
-	j := &frameJob{existing: true, slot: slot, pts: pts, d: d, existRef: e.dpbRefs[slot], done: make(chan struct{})}
+	j := &frameJob{existing: true, slot: slot, pts: pts, d: d, existRef: e.dpbRefs[slot], done: make(chan struct{}),
+		frameID: g.dpb[slot].frameID}
 	if g.dpb[slot].key {
 		// showing a key frame runs the reference frame loading and frame
 		// refresh processes with refresh_frame_flags = allFrames
@@ -906,7 +915,7 @@ func (e *Encoder) emitShowExisting(j *frameJob) Packet {
 	w.Bit(1) // show_existing_frame
 	w.F(j.slot, 3)
 	if e.seq.frameIDs {
-		w.F(g.dpb[j.slot].frameID, frameIDBits) // display_frame_id
+		w.F(j.frameID, frameIDBits) // display_frame_id (captured at planning: the slot may be refreshed by then)
 	}
 	w.TrailingBits()
 	if len(g.tu) == 0 {

@@ -50,8 +50,7 @@ func (e *Encoder) putSizedCore(w, h int, c frameCore) {
 
 // superresDownW returns FrameWidth for the upscaled width w and denom.
 func superresDownW(w, denom int) int {
-	d := (w*spec.SUPERRES_NUM + denom/2) / denom
-	return max(d, min(16, w))
+	return (w*spec.SUPERRES_NUM + denom/2) / denom
 }
 
 // planSuperres chooses superres for the frame.
@@ -72,7 +71,8 @@ func (e *Encoder) planSuperres(fp *frameParams) {
 	upW := fp.codedUpW(&e.seq)
 	// references are at most sequence size: keep 2 * FrameWidth >= every
 	// RefUpscaledWidth (spec 7.20 / 7.11.3.3)
-	for denom > spec.SUPERRES_NUM && 2*superresDownW(upW, denom) < e.cfg.Width {
+	// (and keep FrameWidth >= 16 like libaom)
+	for denom > spec.SUPERRES_NUM && (2*superresDownW(upW, denom) < e.cfg.Width || superresDownW(upW, denom) < min(16, upW)) {
 		denom--
 	}
 	if denom <= spec.SUPERRES_NUM {

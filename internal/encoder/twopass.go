@@ -112,10 +112,12 @@ func (e *Encoder) encodeRC(j *frameJob, later []*frameJob) {
 			break
 		}
 		fp := j.fp
+		cur := fp.outRef // the previous attempt's reference handle
 		*fp = orig
+		fp.outRef = cur
 		fp.baseQIdx = nq
 		if !j.key {
-			fp.highPrecMv = nq < 128
+			fp.highPrecMv = nq < 128 && !fp.forceIntMv
 		}
 		if old := fp.outRef; old != nil {
 			fp.outRef = e.core.newRef()
@@ -139,6 +141,7 @@ func (e *Encoder) encodeRC(j *frameJob, later []*frameJob) {
 			}
 		}
 		j.done = make(chan struct{})
+		j.recon = [3][]uint16{} // KeepRecon: keep the recoded frame's reconstruction
 		e.runJob(e.core, j)
 	}
 }
@@ -258,6 +261,7 @@ func (e *Encoder) codeGroupRC(out []Packet, key *queuedPic, keyDelta int, plan [
 				if nq, again := e.rc.observe(len(j.payload), 0); again {
 					e.setJobQ(j, nq)
 					j.done = make(chan struct{})
+					j.recon = [3][]uint16{}
 					e.runJob(e.core, j)
 				}
 			}
@@ -278,6 +282,6 @@ func (e *Encoder) codeGroupRC(out []Packet, key *queuedPic, keyDelta int, plan [
 func (e *Encoder) setJobQ(j *frameJob, q int) {
 	j.fp.baseQIdx = q
 	if !j.key {
-		j.fp.highPrecMv = q < 128
+		j.fp.highPrecMv = q < 128 && !j.fp.forceIntMv
 	}
 }
