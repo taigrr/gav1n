@@ -277,25 +277,48 @@ func fpRow(a *fpAcc, c fpPlane, p, p2 *fpPlane, r, w, h, bd int) {
 	}
 }
 
-// sceneCut reports whether cur starts a new scene (libaom test_candidate_kf).
-func sceneCut(last, cur, next *fpStats) bool {
+// sceneCut reports whether cur starts a new scene (libaom
+// test_candidate_kf). future holds the stats following cur (may be empty):
+// when present the candidate must also be a viable key frame, i.e. the
+// following frames must predict well from it (boost score > 30).
+func sceneCut(last, cur *fpStats, future []fpStats) bool {
 	if last == nil || cur == nil {
 		return false
 	}
-	if cur.pcntSecondRef >= 0.3 || (next != nil && next.pcntSecondRef >= 0.3) {
+	var next *fpStats
+	if len(future) > 0 {
+		next = &future[0]
+	}
+	if cur.pcntSecondRef >= 0.1 || (next != nil && next.pcntSecondRef >= 0.1) {
 		return false
 	}
 	dd := func(v float64) float64 { return math.Max(v, 1e-6) }
-	if cur.pcntInter < 0.05 {
-		return true
-	}
+	cand := cur.pcntInter < 0.05
 	intra := 1 - cur.pcntInter
-	if intra > 0.25 && intra > 2*cur.pcntNeutral && cur.intraErr/dd(cur.codedErr) < 1.9 {
-		if math.Abs(last.codedErr-cur.codedErr)/dd(cur.codedErr) > 0.4 ||
+	modInter := cur.pcntInter - cur.pcntNeutral
+	if !cand && intra > 0.25 && intra > 2*modInter && cur.intraErr/dd(cur.codedErr) < 1.9 {
+		cand = math.Abs(last.codedErr-cur.codedErr)/dd(cur.codedErr) > 0.4 ||
 			math.Abs(last.intraErr-cur.intraErr)/dd(cur.intraErr) > 0.4 ||
-			(next != nil && next.intraErr/dd(next.codedErr) > 3.5) {
-			return true
-		}
+			(next != nil && next.intraErr/dd(next.codedErr) > 3.5)
 	}
-	return false
+	if !cand || len(future) == 0 {
+		return cand
+	}
+	decay, boost, old := 1.0, 0.0, 0.0
+	i := 0
+	for ; i < min(16, len(future)); i++ {
+		f := &future[i]
+		ii := math.Min(12.5*f.intraErr/dd(f.codedErr), 128)
+		if f.pcntInter > 0.85 {
+			decay *= f.pcntInter
+		} else {
+			decay *= (0.85 + f.pcntInter) / 2
+		}
+		boost += decay * ii
+		if f.pcntInter < 0.05 || ii < 1.5 || (f.pcntInter-f.pcntNeutral < 0.2 && ii < 3) || boost-old < 3 || f.intraErr*256 < 200 {
+			break
+		}
+		old = boost
+	}
+	return boost > 30 && i > 3
 }

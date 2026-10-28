@@ -53,16 +53,24 @@ func (rc *rateControl) setTwoPass(st []fpStats) {
 	rc.totalBits = rc.avgBits * float64(len(st))
 }
 
-// forcedKey reports a two-pass scene-cut key frame at d.
-func (rc *rateControl) forcedKey(d, lastKey int) bool {
-	if rc.stats == nil || d-lastKey < 4 || d <= 0 || d >= len(rc.stats) {
+// forcedKey reports a two-pass scene-cut key frame at d: a viable key
+// frame (sceneCut with look-ahead) whose scene lasts at least minScene
+// frames (no further cut candidate before then). Key frames at shorter
+// scene cuts measured clearly worse than coding the cut as an inter frame
+// (up to 20% BD-rate on montage content), so they stay inter coded.
+func (rc *rateControl) forcedKey(d, lastKey, minScene int) bool {
+	if rc.stats == nil || d-lastKey < 4 || d <= 0 || d+minScene > len(rc.stats) {
 		return false
 	}
-	var next *fpStats
-	if d+1 < len(rc.stats) {
-		next = &rc.stats[d+1]
+	if !sceneCut(&rc.stats[d-1], &rc.stats[d], rc.stats[d+1:]) {
+		return false
 	}
-	return sceneCut(&rc.stats[d-1], &rc.stats[d], next)
+	for k := d + 1; k < min(d+minScene, len(rc.stats)); k++ {
+		if sceneCut(&rc.stats[k-1], &rc.stats[k], nil) {
+			return false
+		}
+	}
+	return true
 }
 
 // lowDelayExt returns look-ahead frames used to size a low-delay group.

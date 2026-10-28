@@ -2,7 +2,6 @@ package encoder
 
 import (
 	"fmt"
-	"os"
 	"runtime"
 )
 
@@ -13,7 +12,7 @@ type rcState struct {
 	out         []fpStats
 	prev, prev2 *Picture
 	last        *fpStats
-	cut         int
+	cut         int // display index of the next scene-cut key frame
 	planQ       int
 }
 
@@ -29,7 +28,7 @@ func (e *Encoder) setupRC() error {
 		return fmt.Errorf("%w: pass %d", ErrConfig, cfg.Pass)
 	}
 	rated := cfg.RateControl == RCVBR || cfg.RateControl == RCCBR || (cfg.RateControl == RCCRF && cfg.BitrateKbps > 0)
-	if !rated && cfg.Pass != 2 && os.Getenv("GAV1N_RC") == "" {
+	if !rated && cfg.Pass != 2 {
 		return nil
 	}
 	if (cfg.RateControl == RCVBR || cfg.RateControl == RCCBR) && cfg.BitrateKbps <= 0 {
@@ -67,7 +66,7 @@ func (e *Encoder) rcArrive(pic *Picture, d int) {
 		return
 	}
 	if e.rc != nil && e.rc.stats != nil {
-		if e.rc.forcedKey(d, e.gop.lastKey) {
+		if e.rc.forcedKey(d, e.gop.lastKey, 64) {
 			r.cut = d
 		}
 		return
@@ -81,9 +80,6 @@ func (e *Encoder) rcArrive(pic *Picture, d int) {
 		r.out = append(r.out, s)
 	} else {
 		e.rc.addLookahead(d, s)
-		if d-e.gop.lastKey >= 4 && sceneCut(r.last, &s, nil) {
-			r.cut = d
-		}
 	}
 	r.last = &s
 	r.prev2, r.prev = r.prev, lumaCopy(pic)
