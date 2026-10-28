@@ -75,7 +75,7 @@ func (fe *frameEnc[P]) lrNewPlane(p, unitSize int) *lrPlane {
 	lp.cols = lrCountUnits(unitSize, lp.planeW)
 	lp.units = make([]lrUnit, lp.rows*lp.cols)
 	lp.segs = make([][]lrSeg, lp.rows)
-	numRows := (fe.seq.height + spec.MI_SIZE - 1) / spec.MI_SIZE
+	numRows := (fe.visH[0] + spec.MI_SIZE - 1) / spec.MI_SIZE
 	for r := 0; r < numRows; r++ {
 		ur := min(lp.rows-1, ((r*spec.MI_SIZE+8)>>uint(subY))/unitSize)
 		stripe := (r + 2) / 16

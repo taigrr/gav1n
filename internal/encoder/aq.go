@@ -85,7 +85,7 @@ func qDeltaForRatio(base int, ratio float64, bitDepth int) int {
 func (fe *frameEnc[P]) setupAQ(fp *frameParams) {
 	fp.aq = nil
 	p := &fp.aqp
-	if fp.codedLossless || fp.baseQIdx == 0 || fp.superresDenom != 0 || (p.mode == AQNone && !p.qm) {
+	if fp.codedLossless || fp.baseQIdx == 0 || fp.superresDenom != 0 || fp.upW != 0 || fp.frameH != 0 || (p.mode == AQNone && !p.qm) {
 		return
 	}
 	a := &aqFrame{miCols: fe.miCols, miRows: fe.miRows}

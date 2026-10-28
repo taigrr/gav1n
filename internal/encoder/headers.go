@@ -318,7 +318,7 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 		}
 	} else {
 		f.writeFrameRefs(w, s)
-		f.writeFrameSize(w, s)
+		f.writeInterFrameSize(w, s)
 		w.Bool(f.highPrecMv)
 		if f.interpFilter == spec.SWITCHABLE {
 			w.Bit(1)
@@ -508,16 +508,50 @@ func (f *frameParams) skipModeAllowed(s *seqParams) bool {
 	return true
 }
 
+// writeFrameSize writes frame_size() and render_size().
 func (f *frameParams) writeFrameSize(w *bitio.Writer, s *seqParams) {
+	upW, fh := f.codedUpW(s), f.codedH(s)
 	if f.sizeOverride || f.frameType == spec.SWITCH_FRAME {
-		w.F(s.width-1, s.widthBits)
-		w.F(s.height-1, s.heightBits)
+		w.F(upW-1, s.widthBits)
+		w.F(fh-1, s.heightBits)
 	}
+	f.writeSuperres(w, s)
+	// the render size is always the sequence size
+	if upW != s.width || fh != s.height {
+		w.Bit(1) // render_and_frame_size_different
+		w.F(s.width-1, 16)
+		w.F(s.height-1, 16)
+	} else {
+		w.Bit(0)
+	}
+}
+
+func (f *frameParams) writeSuperres(w *bitio.Writer, s *seqParams) {
 	if s.superres {
 		w.Bool(f.superresDenom != 0) // use_superres
 		if f.superresDenom != 0 {
 			w.F(f.superresDenom-spec.SUPERRES_DENOM_MIN, spec.SUPERRES_DENOM_BITS)
 		}
 	}
-	w.Bit(0) // render_and_frame_size_different
+}
+
+// writeInterFrameSize writes the frame size of an inter frame: with
+// frame_size_override_flag and not error resilient, frame_size_with_refs()
+// (found_ref picks the first reference of the same size; render sizes
+// always equal the sequence size).
+func (f *frameParams) writeInterFrameSize(w *bitio.Writer, s *seqParams) {
+	if !f.sizeOverride || f.errorRes {
+		f.writeFrameSize(w, s)
+		return
+	}
+	sz := [2]int{f.codedUpW(s), f.codedH(s)}
+	for i := 0; i < spec.REFS_PER_FRAME; i++ {
+		if f.refSizes[i] == sz {
+			w.Bit(1) // found_ref
+			f.writeSuperres(w, s)
+			return
+		}
+		w.Bit(0)
+	}
+	f.writeFrameSize(w, s)
 }

@@ -35,7 +35,7 @@ func (fe *frameEnc[P]) lrSetupFrame() {
 			continue
 		}
 		sx, _ := fe.planeSub(p)
-		upW := (fe.seq.width + sx) >> uint(sx)
+		upW := (fe.upW + sx) >> uint(sx)
 		h := fe.visH[p]
 		f.w, f.h, f.stride = upW, h, upW
 		f.src, f.srcStride = picPlane[P](fe.fp.fullPic, p), fe.fp.fullPic.Stride[p]

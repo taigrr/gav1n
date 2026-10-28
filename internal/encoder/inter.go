@@ -3,6 +3,7 @@ package encoder
 import (
 	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 	"math"
+	"sync"
 
 	"github.com/taigrr/gav1n/internal/dsp/mc"
 	"github.com/taigrr/gav1n/internal/pixel"
@@ -25,6 +26,9 @@ type refPic[P pixel.Pixel] struct {
 	lfMode     [2]int
 	aq         *aqRef
 	gm         [spec.TOTAL_REFS_PER_FRAME][6]int // SavedGmParams
+	upW, h     int                               // RefUpscaledWidth, RefFrameHeight
+	spMu       sync.Mutex
+	scaled     []*scaledRefPad[P] // motion search planes resampled to other frame sizes
 }
 
 // makeRef snapshots the current reconstruction as a reference.
@@ -103,7 +107,24 @@ func (fe *frameEnc[P]) refPlane(refFrame, plane int) (*refPic[P], []P, int, int,
 	rp := fe.refs[fe.fp.refFrameIdx[refFrame-spec.LAST_FRAME]]
 	subX, subY := fe.planeSub(plane)
 	pb := &rp.planes[plane]
-	return rp, pb.pix, pb.stride, ((fe.seq.width + subX) >> uint(subX)) - 1, ((fe.seq.height + subY) >> uint(subY)) - 1
+	return rp, pb.pix, pb.stride, ((rp.upW + subX) >> uint(subX)) - 1, ((rp.h + subY) >> uint(subY)) - 1
+}
+
+// scaleMV is the spec motion vector scaling process (7.11.3.3) for a
+// prediction from refFrame into the current frame.
+func (fe *frameEnc[P]) scaleMV(x, y, mvRow, mvCol, subX, subY, refFrame int) (int, int, int, int) {
+	rp := fe.refs[fe.fp.refFrameIdx[refFrame-spec.LAST_FRAME]]
+	return mc.ScaleMV(x, y, mvRow, mvCol, subX, subY, fe.visW[0], fe.visH[0], rp.upW, rp.h)
+}
+
+// refScaled reports whether refFrame has a different size than the
+// current frame (is_scaled in the spec).
+func (fe *frameEnc[P]) refScaled(refFrame int) bool {
+	rp := fe.refs[fe.fp.refFrameIdx[refFrame-spec.LAST_FRAME]]
+	fw, fh := fe.visW[0], fe.visH[0]
+	xs := ((rp.upW << spec.REF_SCALE_SHIFT) + fw/2) / fw
+	ys := ((rp.h << spec.REF_SCALE_SHIFT) + fh/2) / fh
+	return xs != 1<<spec.REF_SCALE_SHIFT || ys != 1<<spec.REF_SCALE_SHIFT
 }
 
 func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
@@ -128,7 +149,7 @@ func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
 			}
 			continue
 		}
-		sx, sy, stepX, stepY := mc.ScaleMV(x, y, int(m[0]), int(m[1]), subX, subY, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+		sx, sy, stepX, stepY := fe.scaleMV(x, y, int(m[0]), int(m[1]), subX, subY, refFrame)
 		if !isCompound && !ii {
 			mc.PredictSingle(dst, dstp.stride, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
 				int(cand.interp[1]), int(cand.interp[0]), fe.bitDepth, rnd)
@@ -151,7 +172,7 @@ func (fe *frameEnc[P]) predictInter(plane, x, y, w, h, candRow, candCol int) {
 // reference at full-pel offset (dx, dy).
 func (fe *frameEnc[P]) sadPadded(rp *refPic[P], x, y, w, h, dx, dy int) int64 {
 	s := &fe.src[0]
-	pr := &rp.padY
+	pr := fe.mePad(rp)
 	ox := x + dx + meBorder
 	oy := y + dy + meBorder
 	return encdsp.SAD(s.pix[y*s.stride+x:], s.stride, pr.pix[oy*pr.stride+ox:], pr.stride, w, h)
@@ -295,7 +316,7 @@ func (fe *frameEnc[P]) subpelRefine(g *blockGeom, refFrame int, st *mvStack, bes
 	_, ref, refStride, lastX, lastY := fe.refPlane(refFrame, 0)
 	rnd := mc.RoundingVars(fe.bitDepth, false)
 	subCost := func(m mv) int64 {
-		sx, sy, stepX, stepY := mc.ScaleMV(x, y, int(m[0]), int(m[1]), 0, 0, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+		sx, sy, stepX, stepY := fe.scaleMV(x, y, int(m[0]), int(m[1]), 0, 0, refFrame)
 		mc.PredictSingle(tmp, bw, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, bw, bh, fe.fp.interpFilterOr(), fe.fp.interpFilterOr(), fe.bitDepth, rnd)
 		return fe.satd(0, x, y, (w+3)&^3, (h+3)&^3, tmp, bw) + rateCost(m)
 	}
@@ -409,6 +430,7 @@ func (fe *frameEnc[P]) updateRefs(fp *frameParams, frameCDF *CDFContext) {
 	} else {
 		fe.makeRef(shared)
 	}
+	shared.upW, shared.h = fe.upW, fe.visH[0]
 	shared.orderHint = fp.orderHint
 	shared.frameType = fp.frameType
 	shared.gm = fp.gm.params
@@ -432,7 +454,8 @@ func (fe *frameEnc[P]) refReconPlane(ref any, p int) []uint16 {
 	r := ref.(*refPic[P])
 	<-r.done
 	pb := &r.planes[p]
-	w, h := fe.visW[p], fe.visH[p]
+	sx, sy := fe.planeSub(p)
+	w, h := (r.upW+sx)>>uint(sx), (r.h+sy)>>uint(sy)
 	out := make([]uint16, w*h)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {

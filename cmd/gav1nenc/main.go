@@ -56,6 +56,12 @@ func main() {
 	reducedStill := flag.Bool("reduced-still-header", false, "still picture with reduced sequence header")
 	noIntraBC := flag.Bool("disable-intrabc", false, "disable intra block copy")
 	scal := flag.String("scalability-mode", "", "SVC structure: L1T2, L1T3 (low delay)")
+	resizeMode := flag.Int("resize-mode", 0, "frame resize: 0 off, 1 fixed, 2 random, 3 dynamic")
+	resizeDenom := flag.Int("resize-denominator", 0, "resize denominator 8..16 (scale 8/denom)")
+	resizeKFDenom := flag.Int("resize-kf-denominator", 0, "key frame resize denominator 8..16")
+	srMode := flag.Int("superres-mode", 0, "superres: 0 off, 1 fixed, 2 qindex threshold")
+	srDenom := flag.Int("superres-denominator", 0, "superres denominator 9..16")
+	srQThresh := flag.Int("superres-qthresh", 0, "superres qindex threshold (mode 2)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
 	deltaLF := flag.Int("delta-lf", 0, "per-superblock loop filter deltas with delta q: 0 off, 1 single, 2 multi")
@@ -99,6 +105,8 @@ func main() {
 		DenoiseLevel: *denoise, FilmGrain: *grain, FilmGrainTable: *grainTable,
 		ErrorResilient: *errRes, SwitchFrameInterval: *sframe, ShortRefs: *shortRefs,
 		StillPicture: *still, ReducedStillHeader: *reducedStill, NoIntraBC: *noIntraBC,
+		ResizeMode: gav1n.ResizeMode(*resizeMode), ResizeDenom: *resizeDenom, ResizeKFDenom: *resizeKFDenom,
+		SuperresMode: gav1n.SuperresMode(*srMode), SuperresDenom: *srDenom, SuperresQThreshold: *srQThresh,
 	}
 	if *speed == 0 {
 		opts.Speed = 1

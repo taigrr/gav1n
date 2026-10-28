@@ -252,7 +252,7 @@ func (fe *frameEnc[P]) searchCompoundType(g *blockGeom, cd *interCand, filter in
 	for i := 0; i < 2; i++ {
 		_, ref, rs, lx, ly := fe.refPlane(cd.refs[i], 0)
 		m := cd.m[i]
-		sx, sy, stx, sty := mc.ScaleMV(x, y, int(m[0]), int(m[1]), 0, 0, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+		sx, sy, stx, sty := fe.scaleMV(x, y, int(m[0]), int(m[1]), 0, 0, cd.refs[i])
 		mc.BlockInterPred(fe.interPreds[i][:], ps, ref, rs, lx, ly, sx, sy, stx, sty, bw, bh, blk.interp[1], blk.interp[0], rnd)
 	}
 	p0, p1 := fe.interPreds[0][:], fe.interPreds[1][:]

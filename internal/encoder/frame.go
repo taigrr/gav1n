@@ -102,6 +102,7 @@ type frameEnc[P pixel.Pixel] struct {
 	refs          [spec.NUM_REF_FRAMES]*refPic[P]
 	interPreds    [2][128 * 128]int32
 	mt            motionTools[P]
+	upW           int // UpscaledWidth of the current frame
 	mvp           mvPredFrame
 	txTypes       []uint8
 	activeRefs    []int

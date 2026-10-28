@@ -331,6 +331,10 @@ func (fe *frameEnc[P]) reconPlane(p int) ([]uint16, int, int) {
 
 func (fe *frameEnc[P]) setupFrame(fp *frameParams) {
 	fe.fp = fp
+	fe.upW = fe.visW[0]
+	if fp.superresDenom != 0 {
+		fe.upW = fp.codedUpW(fe.seq)
+	}
 	fe.sp = fe.spInter
 	if fp.frameIsIntra && fe.spIntra != nil {
 		fe.sp = fe.spIntra

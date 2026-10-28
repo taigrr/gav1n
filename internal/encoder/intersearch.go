@@ -858,7 +858,7 @@ func (fe *frameEnc[P]) fullpelSSE(x, y, w, h, ref int, m mv) int64 {
 	dy := int((m[0] + 4) >> 3)
 	ox := min(max(x+dx, -meBorder), fe.visW[0]+meBorder-w) + meBorder
 	oy := min(max(y+dy, -meBorder), fe.visH[0]+meBorder-h) + meBorder
-	pr := &rp.padY
+	pr := fe.mePad(rp)
 	s := &fe.src[0]
 	return encdsp.SSE(s.pix[y*s.stride+x:], s.stride, pr.pix[oy*pr.stride+ox:], pr.stride, w, h)
 }

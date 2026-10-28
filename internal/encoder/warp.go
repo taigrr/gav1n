@@ -74,7 +74,7 @@ func (fe *frameEnc[P]) motionSymFor(blk *blockInfo) int {
 		return motionSymNone
 	}
 	fe.mvp.findWarpSamples(blk.miRow, blk.miCol, blk.miSize, blk.refFrame[0], blk.mv[0], &fe.mt.ws)
-	if fe.mt.ws.numSamples == 0 || !fp.allowWarped || fp.errorRes {
+	if fe.mt.ws.numSamples == 0 || !fp.allowWarped || fp.errorRes || fe.refScaled(blk.refFrame[0]) {
 		return motionSymObmc
 	}
 	return motionSymFull

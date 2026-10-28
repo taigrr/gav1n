@@ -2,15 +2,50 @@ package encoder
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/taigrr/gav1n/internal/dsp/lr"
 	"github.com/taigrr/gav1n/internal/spec"
 )
 
-// superresState holds the cores that encode downscaled frames.
+// superresInterFrames counts inter frames coded with superres (tests).
+var superresInterFrames atomic.Int64
+
+// superresState holds idle cores that encode frames of other sizes than
+// the sequence, by coded (FrameWidth, FrameHeight). A job takes a core for
+// its whole run (it may block on references there), so a busy size gets a
+// new core rather than waiting for the lock holder (deadlock).
 type superresState struct {
 	mu    sync.Mutex
-	cores map[int]frameCore
+	cores map[[2]int][]frameCore
+}
+
+func (e *Encoder) sizedCore(w, h int) frameCore {
+	st := &e.ext.sr
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	key := [2]int{w, h}
+	if n := len(st.cores[key]); n > 0 {
+		c := st.cores[key][n-1]
+		st.cores[key] = st.cores[key][:n-1]
+		return c
+	}
+	cfg := e.cfg
+	cfg.Width, cfg.Height = w, h
+	c := e.newCoreFor(&cfg)
+	c.setThreads(e.cfg.Threads)
+	return c
+}
+
+func (e *Encoder) putSizedCore(w, h int, c frameCore) {
+	st := &e.ext.sr
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.cores == nil {
+		st.cores = map[[2]int][]frameCore{}
+	}
+	key := [2]int{w, h}
+	st.cores[key] = append(st.cores[key], c)
 }
 
 // superresDownW returns FrameWidth for the upscaled width w and denom.
@@ -19,10 +54,10 @@ func superresDownW(w, denom int) int {
 	return max(d, min(16, w))
 }
 
-// planSuperres chooses superres for intra frames.
+// planSuperres chooses superres for the frame.
 func (e *Encoder) planSuperres(fp *frameParams) {
 	c := &e.cfg.ToolConfig
-	if c.SuperresMode == 0 || !fp.frameIsIntra || fp.codedLossless {
+	if c.SuperresMode == 0 || fp.codedLossless || fp.frameType == spec.SWITCH_FRAME {
 		return
 	}
 	denom := 0
@@ -34,11 +69,17 @@ func (e *Encoder) planSuperres(fp *frameParams) {
 			denom = 9 + 7*(q-c.SuperresQThresh)/(256-c.SuperresQThresh)
 		}
 	}
+	upW := fp.codedUpW(&e.seq)
+	// references are at most sequence size: keep 2 * FrameWidth >= every
+	// RefUpscaledWidth (spec 7.20 / 7.11.3.3)
+	for denom > spec.SUPERRES_NUM && 2*superresDownW(upW, denom) < e.cfg.Width {
+		denom--
+	}
 	if denom <= spec.SUPERRES_NUM {
 		return
 	}
-	dw := superresDownW(e.cfg.Width, denom)
-	if dw == e.cfg.Width {
+	dw := superresDownW(upW, denom)
+	if dw == upW {
 		return
 	}
 	fp.superresDenom = denom
@@ -46,37 +87,96 @@ func (e *Encoder) planSuperres(fp *frameParams) {
 	fp.miCols = 2 * ((dw + 7) >> 3)
 }
 
-// encodeJob encodes a planned frame, routing superres frames to a core of
-// the downscaled size.
+// encodeJob encodes a planned frame. Frames coded at another size than
+// the sequence (resize, superres) run on a core of that size, built from a
+// copy of the configuration (e.cfg is never mutated: planning runs
+// concurrently with the job pipeline).
 func (e *Encoder) encodeJob(core frameCore, j *frameJob) ([]byte, error) {
 	fp := j.fp
-	if fp.superresDenom == 0 {
+	upW, fh := fp.codedUpW(&e.seq), fp.codedH(&e.seq)
+	if fp.superresDenom == 0 && upW == e.cfg.Width && fh == e.cfg.Height {
 		return core.encode(j.pic, fp)
 	}
-	st := &e.ext.sr
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.cores == nil {
-		st.cores = map[int]frameCore{}
+	fw := upW
+	if fp.superresDenom != 0 {
+		fw = superresDownW(upW, fp.superresDenom)
 	}
-	dw := superresDownW(e.cfg.Width, fp.superresDenom)
-	sc := st.cores[fp.superresDenom]
-	if sc == nil {
-		cfg := e.cfg
-		cfg.Width = dw
-		sc = e.newCoreFor(&cfg)
-		sc.setThreads(e.cfg.Threads)
-		st.cores[fp.superresDenom] = sc
+	sc := e.sizedCore(fw, fh)
+	defer e.putSizedCore(fw, fh, sc)
+	is8 := e.cfg.BitDepth == 8
+	pic := j.pic
+	if upW != e.cfg.Width || fh != e.cfg.Height {
+		pic = resamplePicture(pic, e.cfg.Width, e.cfg.Height, upW, fh, e.seq.subX, e.seq.subY, e.seq.numPlanes, is8)
 	}
-	pic := downscalePicture(j.pic, e.cfg.Width, dw, e.cfg.Height, e.seq.subX, e.seq.subY, e.seq.numPlanes, e.cfg.BitDepth == 8)
-	fp.fullPic = j.pic
+	fp.fullPic = nil
+	if fp.superresDenom != 0 {
+		fp.fullPic = pic
+		pic = downscalePicture(pic, upW, fw, fh, e.seq.subX, e.seq.subY, e.seq.numPlanes, is8)
+	}
 	out, err := sc.encode(pic, fp)
+	if fp.superresDenom != 0 && !fp.frameIsIntra {
+		superresInterFrames.Add(1)
+	}
 	if err == nil && j.show && e.cfg.KeepRecon {
 		for p := 0; p < e.seq.numPlanes; p++ {
-			j.recon[p] = e.core.refReconPlane(fp.outRef, p)
+			if fp.outRef != nil {
+				j.recon[p] = e.core.refReconPlane(fp.outRef, p)
+			} else if fp.superresDenom == 0 {
+				j.recon[p], _, _ = sc.reconPlane(p)
+			}
 		}
 	}
 	return out, err
+}
+
+// resamplePicture downscales pic from w x h to dw x dh (dw <= w, dh <= h)
+// with a separable area filter.
+func resamplePicture(pic *Picture, w, h, dw, dh, subX, subY, planes int, is8 bool) *Picture {
+	if dw != w {
+		pic = downscalePicture(pic, w, dw, h, subX, subY, planes, is8)
+	}
+	if dh == h {
+		return pic
+	}
+	out := &Picture{}
+	for p := 0; p < planes; p++ {
+		sx, sy := 0, 0
+		if p > 0 {
+			sx, sy = subX, subY
+		}
+		pw := (dw + sx) >> uint(sx)
+		oh, nh := (h+sy)>>uint(sy), (dh+sy)>>uint(sy)
+		st := pic.Stride[p]
+		out.Stride[p] = pw
+		if is8 {
+			out.Pix8[p] = make([]uint8, pw*nh)
+		} else {
+			out.Pix16[p] = make([]uint16, pw*nh)
+		}
+		for y := 0; y < nh; y++ {
+			s0, s1 := y*oh, (y+1)*oh
+			for x := 0; x < pw; x++ {
+				var sum int64
+				for k := s0 / nh; k*nh < s1 && k < oh; k++ {
+					lo, hi := max(k*nh, s0), min((k+1)*nh, s1)
+					var v int64
+					if is8 {
+						v = int64(pic.Pix8[p][k*st+x])
+					} else {
+						v = int64(pic.Pix16[p][k*st+x])
+					}
+					sum += v * int64(hi-lo)
+				}
+				r := (sum + int64(oh)/2) / int64(oh)
+				if is8 {
+					out.Pix8[p][y*pw+x] = uint8(r)
+				} else {
+					out.Pix16[p][y*pw+x] = uint16(r)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // downscalePicture resamples pic horizontally from width w to dw with an
@@ -126,7 +226,7 @@ func downscalePicture(pic *Picture, w, dw, h, subX, subY, planes int, is8 bool) 
 // makeRefUpscaled stores the superres upscaling (spec 7.16) of the
 // current reconstruction as a full-size reference.
 func (fe *frameEnc[P]) makeRefUpscaled(dst *refPic[P]) {
-	fullW := fe.seq.width
+	fullW := fe.upW
 	miColsFull := 2 * ((fullW + 7) >> 3)
 	aw := alignUp(miColsFull*4, 128)
 	ah := alignUp(fe.miRows*4, 128)
@@ -180,4 +280,20 @@ func (fe *frameEnc[P]) makeRefUpscaled(dst *refPic[P]) {
 		}
 		copy(row[meBorder:meBorder+w], srow)
 	}
+}
+
+// codedUpW is the frame's UpscaledWidth.
+func (f *frameParams) codedUpW(s *seqParams) int {
+	if f.upW > 0 {
+		return f.upW
+	}
+	return s.width
+}
+
+// codedH is the frame's FrameHeight.
+func (f *frameParams) codedH(s *seqParams) int {
+	if f.frameH > 0 {
+		return f.frameH
+	}
+	return s.height
 }

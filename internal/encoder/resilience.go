@@ -31,9 +31,9 @@ type ToolConfig struct {
 	// FilmGrainTable is a libaom-format film grain table file whose
 	// parameters are signalled instead of estimated ones.
 	FilmGrainTable string
-	// SuperresMode selects superres for intra frames: 0 off, 1 fixed
-	// (SuperresDenom), 2 qindex-based (frames with qindex above
-	// SuperresQThresh are downscaled, more so the higher the qindex).
+	// SuperresMode selects superres: 0 off, 1 fixed (SuperresDenom), 2
+	// qindex-based (frames with qindex above SuperresQThresh are
+	// downscaled, more so the higher the qindex).
 	SuperresMode    int
 	SuperresDenom   int
 	SuperresQThresh int
@@ -41,12 +41,21 @@ type ToolConfig struct {
 	NoIntraBC bool
 	// Scalability selects a layered (SVC) structure (ScalabilityL1T2...).
 	Scalability int
+	// ResizeMode codes frames at a reduced size (references of other sizes
+	// are used through scaled prediction): 0 off, 1 fixed (ResizeDenom for
+	// inter frames, ResizeKFDenom for key frames), 2 random per frame
+	// (testing), 3 dynamic (rate control driven, CBR/VBR). Denominators
+	// are 8..16; the scale is 8/denom.
+	ResizeMode    int
+	ResizeDenom   int
+	ResizeKFDenom int
 }
 
 // encExt is the encoder state of the frame-level tools.
 type encExt struct {
-	grain grainState
-	sr    superresState
+	grain  grainState
+	sr     superresState
+	resize resizeState
 }
 
 // setupTools validates ToolConfig and sets the sequence header flags.
@@ -90,6 +99,26 @@ func (e *Encoder) setupTools() error {
 	default:
 		return fmt.Errorf("%w: superres mode %d", ErrConfig, c.SuperresMode)
 	}
+	switch c.ResizeMode {
+	case 0, 2, 3:
+	case 1:
+		if c.ResizeDenom == 0 {
+			c.ResizeDenom = 16
+		}
+		if c.ResizeKFDenom == 0 {
+			c.ResizeKFDenom = c.ResizeDenom
+		}
+	default:
+		return fmt.Errorf("%w: resize mode %d", ErrConfig, c.ResizeMode)
+	}
+	for _, d := range []int{c.ResizeDenom, c.ResizeKFDenom} {
+		if d != 0 && (d < 8 || d > 16) {
+			return fmt.Errorf("%w: resize denom %d", ErrConfig, d)
+		}
+	}
+	if c.ResizeMode != 0 && (c.StillPicture || c.ReducedStillHeader) {
+		c.ResizeMode = 0
+	}
 	if c.FilmGrainTable != "" {
 		t, err := loadGrainTable(c.FilmGrainTable)
 		if err != nil {
@@ -115,7 +144,9 @@ type frameExt struct {
 	refsShort     bool // frame_refs_short_signaling
 	lastIdx       int
 	goldIdx       int
-	superresDenom int // SuperresDenom (0 = superres off)
+	superresDenom int                         // SuperresDenom (0 = superres off)
+	upW, frameH   int                         // UpscaledWidth, FrameHeight (0: sequence size)
+	refSizes      [spec.REFS_PER_FRAME][2]int // UpscaledWidth, FrameHeight of ref_frame_idx[i]
 	allowIntrabc  bool
 	fullPic       *Picture   // superres: full-size source (loop restoration)
 	grain         *fg.Params // nil: apply_grain = 0

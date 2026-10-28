@@ -18,7 +18,7 @@ func (fe *frameEnc[P]) overlappedMC(plane, miRow, miCol, miSize, w, h int) {
 		_, ref, refStride, lastX, lastY := fe.refPlane(int(cand.refFrame[0]), plane)
 		predX := (x4 * 4) >> uint(subX)
 		predY := (y4 * 4) >> uint(subY)
-		sx, sy, stepX, stepY := mc.ScaleMV(predX, predY, int(m[0]), int(m[1]), subX, subY, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+		sx, sy, stepX, stepY := fe.scaleMV(predX, predY, int(m[0]), int(m[1]), subX, subY, int(cand.refFrame[0]))
 		mc.BlockInterPred(fe.mt.obmcPred[:], predW, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, predW, predH,
 			int(cand.interp[1]), int(cand.interp[0]), rnd)
 		mc.Put(fe.mt.obmcPix[:], predW, fe.mt.obmcPred[:], predW, predW, predH, fe.bitDepth)

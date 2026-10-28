@@ -146,7 +146,7 @@ func (fe *frameEnc[P]) setupGlobalMotion(fp *frameParams) {
 		seen := map[int]bool{}
 		for _, ref := range fe.activeRefs {
 			slot := fp.refFrameIdx[ref-spec.LAST_FRAME]
-			if !gmRefSearched(ref, fe.sp.gmSearch) || seen[slot] {
+			if !gmRefSearched(ref, fe.sp.gmSearch) || seen[slot] || fe.refScaled(ref) {
 				continue
 			}
 			seen[slot] = true

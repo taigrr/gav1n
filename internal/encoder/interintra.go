@@ -75,7 +75,7 @@ func (fe *frameEnc[P]) searchInterIntra(g *blockGeom, cd *interCand, filter int)
 	rnd := mc.RoundingVars(fe.bitDepth, false)
 	_, ref, rs, lx, ly := fe.refPlane(cd.refs[0], 0)
 	m := cd.m[0]
-	sx, sy, stx, sty := mc.ScaleMV(x, y, int(m[0]), int(m[1]), 0, 0, fe.seq.width, fe.seq.height, fe.seq.width, fe.seq.height)
+	sx, sy, stx, sty := fe.scaleMV(x, y, int(m[0]), int(m[1]), 0, 0, cd.refs[0])
 	inter := fe.cs.inter[:bw*bh]
 	intra := fe.cs.intra[:bw*bh]
 	buf := fe.cs.blend[:bw*bh]

@@ -2,6 +2,7 @@ package encoder
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -126,21 +127,25 @@ func runTools(t *testing.T, cfg Config, pics []*testPic) []decoder.Output {
 	}
 	var raw, grain bytes.Buffer
 	for i, o := range outs {
+		fw, fh := o.Frame.Width, o.Frame.Height
 		for p := 0; p < 3; p++ {
-			pw, ph := tp0.w, tp0.h
+			pw, ph := fw, fh
 			if p > 0 {
 				pw, ph = (pw+1)>>1, (ph+1)>>1
 			}
-			comparePlane(t, "frame", recon[i][p], pw, ph, o.Frame, p)
+			if len(recon[i][p]) != pw*ph {
+				t.Fatalf("frame %d plane %d: recon has %d samples, decoder frame %dx%d", i, p, len(recon[i][p]), fw, fh)
+			}
+			comparePlane(t, fmt.Sprintf("frame %d", i), recon[i][p], pw, ph, o.Frame, p)
 		}
-		raw.Write(frameBytes(o.Frame, tp0.w, tp0.h))
+		raw.Write(frameBytes(o.Frame, fw, fh))
 		g := o.Frame
 		if o.ApplyGrain {
 			if g, err = decoder.ApplyFilmGrain(o); err != nil {
 				t.Fatal(err)
 			}
 		}
-		grain.Write(frameBytes(g, tp0.w, tp0.h))
+		grain.Write(frameBytes(g, fw, fh))
 	}
 	aom, err := exec.LookPath("aomdec")
 	if err != nil {
@@ -272,6 +277,98 @@ func TestSuperres(t *testing.T) {
 					ToolConfig: ToolConfig{SuperresMode: mode, SuperresDenom: 12, SuperresQThresh: 100}}
 				runTools(t, cfg, noisyClip(6, 200, 72, bd, 1))
 			}
+		}
+	}
+}
+
+func TestSuperresInter(t *testing.T) {
+	for _, bd := range []int{8, 10} {
+		for _, th := range []int{1, 4} {
+			for _, mode := range []int{1, 2} {
+				cfg := Config{Speed: 8, QIndex: 180, Threads: th, GopSize: 4, KeyInt: 9,
+					ToolConfig: ToolConfig{SuperresMode: mode, SuperresDenom: 13, SuperresQThresh: 100}}
+				before := superresInterFrames.Load()
+				runTools(t, cfg, noisyClip(9, 200, 72, bd, 1))
+				if superresInterFrames.Load() == before {
+					t.Fatal("no superres inter frames coded")
+				}
+			}
+		}
+	}
+}
+
+func TestResize(t *testing.T) {
+	for _, bd := range []int{8, 10} {
+		for _, th := range []int{1, 4} {
+			for _, tc := range []ToolConfig{
+				{ResizeMode: 1, ResizeDenom: 12, ResizeKFDenom: 8},
+				{ResizeMode: 1, ResizeDenom: 16, ResizeKFDenom: 10},
+				{ResizeMode: 2},
+				{ResizeMode: 2, SuperresMode: 1, SuperresDenom: 11},
+			} {
+				for _, gop := range []int{1, 4} {
+					cfg := Config{Speed: 8, QIndex: 150, Threads: th, GopSize: gop, KeyInt: 12, ToolConfig: tc}
+					outs := runTools(t, cfg, noisyClip(10, 200, 104, bd, 1))
+					sizes := map[[2]int]bool{}
+					for _, o := range outs {
+						sizes[[2]int{o.Frame.Width, o.Frame.Height}] = true
+					}
+					if len(sizes) < 2 {
+						t.Fatalf("%+v: frame sizes %v, want a size change", tc, sizes)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestResizeDynamic(t *testing.T) {
+	cfg := Config{Speed: 9, Threads: 2, GopSize: 1, RateControl: RCCBR, BitrateKbps: 20,
+		ToolConfig: ToolConfig{ResizeMode: 3}}
+	outs := runTools(t, cfg, noisyClip(30, 200, 104, 8, 2))
+	sizes := map[[2]int]bool{}
+	for _, o := range outs {
+		sizes[[2]int{o.Frame.Width, o.Frame.Height}] = true
+	}
+	if len(sizes) < 2 {
+		t.Fatalf("frame sizes %v, want a size change", sizes)
+	}
+}
+
+// TestResizeThreadsDeterministic checks byte equality across thread counts
+// with resized and superres frames in the GOP pipeline.
+func TestResizeThreadsDeterministic(t *testing.T) {
+	pics := noisyClip(10, 200, 104, 8, 1)
+	var outs [][]byte
+	for _, th := range []int{1, 4, 8} {
+		cfg := Config{Width: 200, Height: 104, BitDepth: 8, SubX: 1, SubY: 1, Speed: 8, QIndex: 150, Threads: th,
+			GopSize: 4, ToolConfig: ToolConfig{ResizeMode: 2, SuperresMode: 2, SuperresQThresh: 100}}
+		enc, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []byte
+		for i, tp := range pics {
+			pk, err := enc.Encode(&tp.pic, int64(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range pk {
+				all = append(all, p.Data...)
+			}
+		}
+		pk, err := enc.Flush()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pk {
+			all = append(all, p.Data...)
+		}
+		outs = append(outs, all)
+	}
+	for i := 1; i < len(outs); i++ {
+		if !bytes.Equal(outs[0], outs[i]) {
+			t.Fatalf("threads differ: %d vs %d bytes", len(outs[0]), len(outs[i]))
 		}
 	}
 }

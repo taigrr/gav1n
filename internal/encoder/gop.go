@@ -18,6 +18,7 @@ type dpbSlot struct {
 	key     bool // key frame (kept as golden)
 	pending bool // hidden frame not yet shown
 	golden  bool // low-delay golden frame (kept like a key frame)
+	upW, h  int  // UpscaledWidth, FrameHeight of the frame
 }
 
 type queuedPic struct {
@@ -695,6 +696,14 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	if e.applyFrameTools(fp, d, show) {
 		golden = true
 	}
+	e.planResize(fp, key, d)
+	e.planSuperres(fp)
+	if !key {
+		for i := range fp.refSizes {
+			sl := g.dpb[fp.refFrameIdx[i]]
+			fp.refSizes[i] = [2]int{sl.upW, sl.h}
+		}
+	}
 	switch kind {
 	case rcLeaf:
 		fp.lambdaPct = lambdaLeafPct
@@ -709,12 +718,15 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
 		if fp.refreshFlags&(1<<uint(i)) != 0 {
-			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show, golden: golden}
+			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show, golden: golden,
+				upW: fp.codedUpW(&e.seq), h: fp.codedH(&e.seq)}
 			e.dpbRefs[i] = fp.outRef
 		}
 	}
+	if fp.superresDenom != 0 && fp.outRef == nil {
+		fp.outRef = e.core.newRef() // upscaled recon for KeepRecon
+	}
 	e.setFrameGrain(fp, d)
-	e.planSuperres(fp)
 	fp.allowIntrabc = fp.frameIsIntra && fp.allowSC && fp.superresDenom == 0 && !e.cfg.NoIntraBC
 	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp, tid: tid,
 		done: make(chan struct{})}

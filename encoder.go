@@ -100,6 +100,22 @@ type EncoderOptions struct {
 	ScalabilityMode ScalabilityMode
 	// TileColsLog2/TileRowsLog2 force a tile layout (0 = automatic).
 	TileColsLog2, TileRowsLog2 int
+	// ResizeMode codes frames at a reduced resolution (other frames refer
+	// to them through scaled prediction): ResizeNone, ResizeFixed (every
+	// frame scaled by 8/ResizeDenom, key frames by 8/ResizeKFDenom),
+	// ResizeRandom (testing) or ResizeDynamic (driven by rate control).
+	// Denominators are 8..16 (0 = 16 for ResizeFixed).
+	ResizeMode    ResizeMode
+	ResizeDenom   int
+	ResizeKFDenom int
+	// SuperresMode codes frames at a reduced width that the decoder
+	// upscales before loop restoration: SuperresNone, SuperresFixed
+	// (SuperresDenom 9..16, 0 = 16) or SuperresQThresh (frames with a
+	// qindex above SuperresQThreshold, 0 = 128, are downscaled more the
+	// higher the qindex).
+	SuperresMode       SuperresMode
+	SuperresDenom      int
+	SuperresQThreshold int
 	// FrameRateNum/FrameRateDen give the frame rate (default 30/1).
 	FrameRateNum, FrameRateDen int
 	// Color is written into the sequence header when any field is non-zero.
@@ -236,6 +252,8 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 			ErrorResilient: o.ErrorResilient, SwitchFrameInterval: o.SwitchFrameInterval, ShortRefs: o.ShortRefs,
 			StillPicture: o.StillPicture, ReducedStillHeader: o.ReducedStillHeader, NoIntraBC: o.NoIntraBC,
 			Scalability: int(o.ScalabilityMode),
+			ResizeMode:  int(o.ResizeMode), ResizeDenom: o.ResizeDenom, ResizeKFDenom: o.ResizeKFDenom,
+			SuperresMode: int(o.SuperresMode), SuperresDenom: o.SuperresDenom, SuperresQThresh: o.SuperresQThreshold,
 		},
 		ColorDescribed: c.Primaries != 0 || c.Transfer != 0 || c.Matrix != 0,
 		Primaries:      c.Primaries, Transfer: c.Transfer, Matrix: c.Matrix,
@@ -425,3 +443,22 @@ func ParseScalabilityMode(s string) (ScalabilityMode, error) {
 	}
 	return 0, fmt.Errorf("%w: scalability mode %q", ErrUnsupported, s)
 }
+
+// ResizeMode selects frame resizing (EncoderOptions.ResizeMode).
+type ResizeMode int
+
+const (
+	ResizeNone ResizeMode = iota
+	ResizeFixed
+	ResizeRandom
+	ResizeDynamic
+)
+
+// SuperresMode selects superres coding (EncoderOptions.SuperresMode).
+type SuperresMode int
+
+const (
+	SuperresNone SuperresMode = iota
+	SuperresFixed
+	SuperresQThresh
+)
