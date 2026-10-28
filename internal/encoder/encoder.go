@@ -116,11 +116,15 @@ type frameCore interface {
 	setTokens(t chan struct{})
 }
 
-func (e *Encoder) newCoreSameType() frameCore {
-	if e.cfg.BitDepth == 8 {
-		return newCore[uint8](e)
+func (e *Encoder) newCoreSameType() frameCore { return e.newCoreFor(&e.cfg) }
+
+// newCoreFor returns a core for cfg (which may differ from e.cfg, e.g. in
+// width for superres).
+func (e *Encoder) newCoreFor(cfg *Config) frameCore {
+	if cfg.BitDepth == 8 {
+		return newCore[uint8](e, cfg)
 	}
-	return newCore[uint16](e)
+	return newCore[uint16](e, cfg)
 }
 
 // New returns an encoder for cfg.
@@ -205,9 +209,9 @@ func New(cfg Config) (*Encoder, error) {
 		return nil, err
 	}
 	if cfg.BitDepth == 8 {
-		e.core = newCore[uint8](e)
+		e.core = newCore[uint8](e, &e.cfg)
 	} else {
-		e.core = newCore[uint16](e)
+		e.core = newCore[uint16](e, &e.cfg)
 	}
 	return e, nil
 }
@@ -223,9 +227,8 @@ func (e *Encoder) Recon(p int) ([]uint16, int, int) { return e.core.reconPlane(p
 
 func alignUp(v, a int) int { return (v + a - 1) &^ (a - 1) }
 
-func newCore[P pixel.Pixel](e *Encoder) *frameEnc[P] {
+func newCore[P pixel.Pixel](e *Encoder, cfg *Config) *frameEnc[P] {
 	fe := &frameEnc[P]{seq: &e.seq}
-	cfg := &e.cfg
 	fe.bitDepth = cfg.BitDepth
 	fe.subX, fe.subY = e.seq.subX, e.seq.subY
 	fe.numPlanes = e.seq.numPlanes

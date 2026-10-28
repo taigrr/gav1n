@@ -70,6 +70,10 @@ type speedCfg struct {
 	intraPrunePct    int  // with intraPrune: skip intra when its simple-pred SSE exceeds the inter pred SSE by this percentage (min 100)
 	rectMotionPct    int  // with partOrder: rect only if per-half full-pel motion cuts the NONE pred SSE by > pct% (0 = off) ...
 	rectMotionMax    int  // ... for blocks up to this size
+	rdBreak          int  // 1: skip chroma once the luma RD reaches the best; t: once it reaches (100-t+1)% of it (0 = off)
+	skipResDiv       int  // code no residual when the pred SSE < area*qstep^2/div (0 = off)
+	fullRDSmall      int  // interFullRD for blocks of <= 64 pixels (0 = same)
+	interpMinPix     int  // switchable interp filter trials only for blocks of >= this many pixels
 	partOrder        bool // NONE -> SPLIT -> rect partition order with pruning (partprune.go)
 	rect8            int  // with partOrder: 8x4/4x8 partitions 0 always, 1 never, 2 residual-imbalance pruned
 	rectAfterSplit   int  // with partOrder, rect after a winning SPLIT: 0 never, 1 where children are unsplit, 2 always
@@ -106,6 +110,7 @@ func speedPreset(speed int) *speedCfg {
 		interIntra:   true,
 		compPerCand:  speed <= 4,
 		interpSearch: true,
+		rdBreak:      1,
 	}
 	switch {
 	case speed <= 1:
@@ -156,6 +161,8 @@ func speedPreset(speed int) *speedCfg {
 		s.fastPrune = true
 	}
 	if speed >= 7 {
+		s.fullRDSmall = 2
+		s.interpMinPix = 256
 		s.interpPrunePct = 100
 		s.candRatio = 50
 		s.refPrunePct = 300
@@ -914,6 +921,14 @@ func applySpeedOverrides(s *speedCfg, v string) {
 			s.rectMotionPct = n
 		case "rectmotionmax":
 			s.rectMotionMax = n
+		case "rdbreak":
+			s.rdBreak = n
+		case "skipres":
+			s.skipResDiv = n
+		case "fullrdsmall":
+			s.fullRDSmall = n
+		case "interpmin":
+			s.interpMinPix = n
 		case "porder":
 			s.partOrder = n != 0
 		case "rect8":

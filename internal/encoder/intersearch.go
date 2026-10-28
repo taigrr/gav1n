@@ -347,7 +347,11 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 		}
 		return false
 	}
-	if k := fe.sp.interFullRD; k > 0 && len(cands) > k {
+	k := fe.sp.interFullRD
+	if fe.sp.fullRDSmall > 0 && blockWidth(bsize)*blockHeight(bsize) <= 64 {
+		k = fe.sp.fullRDSmall
+	}
+	if k > 0 && len(cands) > k {
 		cands = fe.pruneInterCands(&g, r, c, bsize, cands, s0, &n, k)
 	}
 	if fe.sp.lateSubpel {
@@ -392,7 +396,7 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 	if fe.sp.lateTxType {
 		passes = append(passes, passSpec{late: true, filter: -1})
 	}
-	if fe.fp.interpFilter == spec.SWITCHABLE && fe.sp.interpSearch {
+	if fe.fp.interpFilter == spec.SWITCHABLE && fe.sp.interpSearch && blockWidth(bsize)*blockHeight(bsize) >= fe.sp.interpMinPix {
 		passes = append(passes, passSpec{filter: spec.EIGHTTAP_SMOOTH}, passSpec{filter: spec.EIGHTTAP_SHARP})
 	}
 	if fe.fp.motionSwitch && fe.sp.obmc {
@@ -497,7 +501,13 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 			bc := fe.blockCtxFor(&g, true, cd.mode, nil)
 			candBestJ := jSkip
 			candSplit := -1
-			for split := 0; split <= maxSplit; split++ {
+			resOK := true
+			if k := fe.sp.skipResDiv; k > 0 {
+				stepSq := float64(fe.lambda) / (16 * lambdaScale)
+				n := float64(blockWidth(bsize) * blockHeight(bsize) * (2 + planes) / 3)
+				resOK = float64(predDist)*float64(k) >= n*stepSq
+			}
+			for split := 0; split <= maxSplit && resOK; split++ {
 				leaf := varTxLeaf(bsize, split)
 				if fe.lossless {
 					leaf = spec.TX_4X4
@@ -510,6 +520,12 @@ func (fe *frameEnc[P]) searchInterBlock(r, c, bsize, depth int) int64 {
 				blk.txSize = leaf
 				fe.storeInterMI(&blk, leaf)
 				dist, rate := fe.codeInterLuma(&g, &bc, leaf)
+				if t := fe.sp.rdBreak; t > 0 {
+					lj, bj := fe.rd(rate+modeRate, dist), min(bestJ, candBestJ)
+					if bj < math.MaxInt64 && lj*100 >= bj*int64(100-t+1) {
+						continue
+					}
+				}
 				if g.hasChroma {
 					d2, r2 := fe.codeInterChroma(&g, &bc)
 					dist += d2

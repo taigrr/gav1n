@@ -62,10 +62,9 @@ func (e *Encoder) encodeJob(core frameCore, j *frameJob) ([]byte, error) {
 	dw := superresDownW(e.cfg.Width, fp.superresDenom)
 	sc := st.cores[fp.superresDenom]
 	if sc == nil {
-		saved := e.cfg.Width
-		e.cfg.Width = dw
-		sc = e.newCoreSameType()
-		e.cfg.Width = saved
+		cfg := e.cfg
+		cfg.Width = dw
+		sc = e.newCoreFor(&cfg)
 		sc.setThreads(e.cfg.Threads)
 		st.cores[fp.superresDenom] = sc
 	}
