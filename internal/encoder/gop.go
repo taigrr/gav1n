@@ -28,6 +28,7 @@ type queuedPic struct {
 }
 
 type gopState struct {
+	meta       map[int][][]byte // metadata OBUs per display index (metadata.go)
 	dpb        [spec.NUM_REF_FRAMES]dpbSlot
 	queue      []queuedPic
 	nextDisp   int
@@ -87,6 +88,7 @@ func (e *Encoder) Encode(pic *Picture, pts int64) ([]Packet, error) {
 	if err := e.checkStill(d); err != nil {
 		return nil, err
 	}
+	e.noteMetadata(pic, d)
 	pic = e.preprocess(pic, d, pts)
 	e.rcArrive(pic, d)
 	if e.rcs.pass1 {
@@ -152,6 +154,7 @@ func (e *Encoder) EncodeFrame(pic *Picture) ([]byte, error) {
 	if err := e.checkStill(d); err != nil {
 		return nil, err
 	}
+	e.noteMetadata(pic, d)
 	pic = e.preprocess(pic, d, int64(d))
 	key := e.isKeyDisp(d)
 	if key {
@@ -783,7 +786,7 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 	if e.cfg.KeepRecon {
 		g.recon = append(g.recon, j.recon)
 	}
-	pk := Packet{Data: g.tu, PTS: j.pts, Keyframe: j.key}
+	pk := Packet{Data: e.finishTU(g.tu, j.d, j.key), PTS: j.pts, Keyframe: j.key}
 	g.tu = nil
 	return pk, nil
 }
@@ -824,7 +827,7 @@ func (e *Encoder) emitShowExisting(j *frameJob) Packet {
 	if e.cfg.KeepRecon {
 		g.recon = append(g.recon, j.recon)
 	}
-	pk := Packet{Data: g.tu, PTS: j.pts}
+	pk := Packet{Data: e.finishTU(g.tu, j.d, false), PTS: j.pts}
 	g.tu = nil
 	return pk
 }

@@ -49,6 +49,17 @@ type ToolConfig struct {
 	ResizeMode    int
 	ResizeDenom   int
 	ResizeKFDenom int
+	// Level forces seq_level_idx+1 (0 = pick from Annex A limits);
+	// HighTier selects seq_tier 1 when the level has one.
+	Level    int
+	HighTier bool
+	// TimingInfo writes timing_info (FPSNum/FPSDen); DecoderModel also
+	// writes decoder_model_info and per operating point buffer delays;
+	// DisplayDelay signals initial_display_delay.
+	TimingInfo, DecoderModel, DisplayDelay bool
+	// Metadata holds metadata OBU payloads repeated in every key frame
+	// temporal unit (e.g. HDR mastering display / content light level).
+	Metadata [][]byte
 }
 
 // encExt is the encoder state of the frame-level tools.

@@ -86,6 +86,9 @@ type Frame struct {
 	RenderWidth, RenderHeight int
 	FilmGrainApplied          bool
 	PTS                       int64
+	// Metadata holds the metadata OBUs of the frame's temporal unit (decoder
+	// output), or metadata to send with the frame (encoder input).
+	Metadata []Metadata
 
 	release func()
 	src     *decoder.Frame // decoded frame behind the planes (before film grain)
@@ -324,6 +327,7 @@ func (d *Decoder) NextFrame() (*Frame, error) {
 		f, grain = g, true
 	}
 	ef := exportFrame(f, o.Seq, grain)
+	ef.Metadata = parseMetadataList(o.Metadata)
 	src := o.Frame
 	ef.release = src.Unref
 	ef.src = src

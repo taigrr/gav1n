@@ -105,6 +105,7 @@ type pendingOut struct {
 	grain      FilmGrainParams
 	applyGrain bool
 	seq        *SequenceHeader
+	meta       [][]byte
 }
 
 func (d *Decoder) getWorker() *Decoder {
@@ -301,7 +302,7 @@ func (d *Decoder) Outputs() []Output {
 			continue
 		}
 		p.task.frame.Ref()
-		out = append(out, Output{Frame: p.task.frame, FilmGrain: p.grain, ApplyGrain: p.applyGrain, Seq: p.seq})
+		out = append(out, Output{Frame: p.task.frame, FilmGrain: p.grain, ApplyGrain: p.applyGrain, Seq: p.seq, Metadata: p.meta})
 		p.task.release()
 	}
 	return out

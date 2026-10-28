@@ -52,6 +52,9 @@ type Output struct {
 	FilmGrain  FilmGrainParams
 	ApplyGrain bool
 	Seq        *SequenceHeader
+	// Metadata holds the metadata OBU payloads (metadata_obu(), with
+	// trailing bits) of the temporal unit that output this frame.
+	Metadata [][]byte
 }
 
 // Options configure a Decoder.
@@ -82,11 +85,12 @@ type Options struct {
 
 // Decoder holds the full AV1 decoding state.
 type Decoder struct {
-	opts  Options
-	seq   *SequenceHeader
-	refs  [spec.NUM_REF_FRAMES]refSlot
-	cdf   *CDFContext
-	saved *CDFContext
+	metaTU [][]byte // metadata OBUs of the temporal unit being decoded
+	opts   Options
+	seq    *SequenceHeader
+	refs   [spec.NUM_REF_FRAMES]refSlot
+	cdf    *CDFContext
+	saved  *CDFContext
 
 	fh              FrameHeader
 	seenFrameHeader bool
@@ -142,7 +146,14 @@ func (d *Decoder) Decode(data []byte) error {
 	// (spec 7.18.1): with several spatial layers only the last shown frame of
 	// the unit (the highest layer) is output.
 	first := len(d.pending)
+	d.metaTU = d.metaTU[:0]
 	defer func() {
+		if len(d.metaTU) > 0 && len(d.pending) > first {
+			m := append([][]byte(nil), d.metaTU...)
+			for i := first; i < len(d.pending); i++ {
+				d.pending[i].meta = m
+			}
+		}
 		if d.lst.multiOut {
 			d.lst.multiOut = false
 			return
@@ -247,6 +258,8 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 		return d.tileGroupOBU(payload)
 	case obuTileList:
 		return d.tileListOBU(payload)
+	case obuMetadata:
+		d.metaTU = append(d.metaTU, append([]byte(nil), payload...))
 	}
 	return nil
 }

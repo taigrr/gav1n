@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/taigrr/gav1n/obu"
+
 	"github.com/taigrr/gav1n/internal/encoder"
 )
 
@@ -116,6 +118,23 @@ type EncoderOptions struct {
 	SuperresMode       SuperresMode
 	SuperresDenom      int
 	SuperresQThreshold int
+	// Level forces the Annex A level as major*10+minor (e.g. 51 for 5.1;
+	// LevelMax for the maximum parameters level). 0 picks the smallest
+	// level whose limits hold for the size, frame rate, tiles and target
+	// bitrate. HighTier signals seq_tier 1 (levels 4.0 and up).
+	Level    int
+	HighTier bool
+	// TimingInfo writes timing_info (constant frame rate); DecoderModel
+	// also writes decoder_model_info with per operating point buffer
+	// delays; DisplayDelay signals initial_display_delay.
+	TimingInfo, DecoderModel, DisplayDelay bool
+	// AnnexB makes packets Annex B length-delimited temporal units
+	// (temporal_unit(sz)) instead of low-overhead OBU sequences.
+	AnnexB bool
+	// Metadata is sent in every key frame temporal unit (stream-level
+	// metadata such as HDR mastering display / content light level).
+	// Per-frame metadata goes in Frame.Metadata.
+	Metadata []Metadata
 	// FrameRateNum/FrameRateDen give the frame rate (default 30/1).
 	FrameRateNum, FrameRateDen int
 	// Color is written into the sequence header when any field is non-zero.
@@ -274,6 +293,22 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if o.MaxQuantizer > 0 {
 		cfg.MaxQIndex = QualityToQIndex(o.MaxQuantizer)
 	}
+	switch {
+	case o.Level == LevelMax:
+		cfg.Level = 32
+	case o.Level != 0:
+		major, minor := o.Level/10, o.Level%10
+		if major < 2 || major > 7 || minor > 3 {
+			return nil, fmt.Errorf("%w: level %d", encoder.ErrConfig, o.Level)
+		}
+		cfg.Level = (major-2)*4 + minor + 1
+	}
+	cfg.HighTier, cfg.TimingInfo, cfg.DecoderModel, cfg.DisplayDelay = o.HighTier, o.TimingInfo, o.DecoderModel, o.DisplayDelay
+	md, err := marshalMetadata(o.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ToolConfig.Metadata = md
 	enc, err := encoder.New(cfg)
 	if err != nil {
 		return nil, err
@@ -294,7 +329,7 @@ func (e *Encoder) Encode(f *Frame) ([]Packet, error) {
 	if err != nil {
 		return nil, err
 	}
-	return convertPackets(pkts), nil
+	return e.convertPackets(pkts)
 }
 
 // toPicture wraps a frame matching the encoder configuration.
@@ -331,6 +366,13 @@ func (e *Encoder) toPicture(f *Frame) (*encoder.Picture, error) {
 			pic.Pix16[p] = pl.Pix16
 		}
 		pic.Stride[p] = pl.Stride
+	}
+	if len(f.Metadata) > 0 {
+		md, err := marshalMetadata(f.Metadata)
+		if err != nil {
+			return nil, err
+		}
+		pic.Metadata = md
 	}
 	return &pic, nil
 }
@@ -369,11 +411,11 @@ func (e *Encoder) EncodeLargeScaleTile(anchors, cameras []*Frame, anchorOf []int
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Packet, len(res.TUs))
+	pk := make([]encoder.Packet, len(res.TUs))
 	for i, tu := range res.TUs {
-		out[i] = Packet{Data: tu, PTS: int64(i), Keyframe: i < len(anchors)}
+		pk[i] = encoder.Packet{Data: tu, PTS: int64(i), Keyframe: i < len(anchors)}
 	}
-	return out, nil
+	return e.convertPackets(pk)
 }
 
 // Flush drains any delayed packets at end of stream.
@@ -385,7 +427,7 @@ func (e *Encoder) Flush() ([]Packet, error) {
 	if err != nil {
 		return nil, err
 	}
-	return convertPackets(pkts), nil
+	return e.convertPackets(pkts)
 }
 
 // SequenceHeader returns the sequence header OBU (e.g. for an av1C box).
@@ -406,15 +448,22 @@ func (e *Encoder) Close() error {
 	return nil
 }
 
-func convertPackets(in []encoder.Packet) []Packet {
+func (e *Encoder) convertPackets(in []encoder.Packet) ([]Packet, error) {
 	if len(in) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]Packet, len(in))
 	for i, p := range in {
-		out[i] = Packet{Data: p.Data, PTS: p.PTS, Keyframe: p.Keyframe}
+		data := p.Data
+		if e.opts.AnnexB {
+			var err error
+			if data, err = obu.AppendAnnexBTemporalUnit(nil, data); err != nil {
+				return nil, err
+			}
+		}
+		out[i] = Packet{Data: data, PTS: p.PTS, Keyframe: p.Keyframe}
 	}
-	return out
+	return out, nil
 }
 
 // FirstPassStats returns the first-pass statistics of a Pass 1 encoder
@@ -462,3 +511,6 @@ const (
 	SuperresFixed
 	SuperresQThresh
 )
+
+// LevelMax selects the maximum parameters level (seq_level_idx 31).
+const LevelMax = 255

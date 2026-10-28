@@ -48,6 +48,12 @@ type seqParams struct {
 	matrix         int
 	samplePos      int
 	opIdc          []int // operating_point_idc per operating point
+	tier           int   // seq_tier of every operating point
+	timing         bool  // timing_info_present_flag
+	unitsPerTick   int   // num_units_in_display_tick
+	timeScale      int
+	decoderModel   bool // decoder_model_info_present_flag
+	displayDelay   int  // initial_display_delay_minus_1 + 1 (0 = not signalled)
 	seqExt
 }
 
@@ -73,8 +79,21 @@ func (s *seqParams) write() []byte {
 	if s.reducedStill {
 		w.F(s.levelIdx, 5)
 	} else {
-		w.Bit(0) // timing_info_present_flag
-		w.Bit(0) // initial_display_delay_present_flag
+		w.Bool(s.timing)
+		if s.timing {
+			w.F(s.unitsPerTick, 32)
+			w.F(s.timeScale, 32)
+			w.Bit(1)  // equal_picture_interval
+			w.UVLC(0) // num_ticks_per_picture_minus_1
+			w.Bool(s.decoderModel)
+			if s.decoderModel {
+				w.F(decBufDelayBits-1, 5)
+				w.F(s.unitsPerTick, 32) // num_units_in_decoding_tick
+				w.F(decRemovalBits-1, 5)
+				w.F(decPresentBits-1, 5)
+			}
+		}
+		w.Bool(s.displayDelay > 0)
 		ops := s.opIdc
 		if len(ops) == 0 {
 			ops = []int{0}
@@ -84,7 +103,17 @@ func (s *seqParams) write() []byte {
 			w.F(idc, 12)
 			w.F(s.levelIdx, 5)
 			if s.levelIdx > 7 {
-				w.Bit(0)
+				w.F(s.tier, 1)
+			}
+			if s.decoderModel {
+				w.Bit(1) // decoder_model_present_for_this_op
+				w.F(decBufferDelay, decBufDelayBits)
+				w.F(encBufferDelay, decBufDelayBits)
+				w.Bit(0) // low_delay_mode_flag
+			}
+			if s.displayDelay > 0 {
+				w.Bit(1) // initial_display_delay_present_for_this_op
+				w.F(s.displayDelay-1, 4)
 			}
 		}
 	}
@@ -300,6 +329,9 @@ func (f *frameParams) writeHeader(w *bitio.Writer, s *seqParams) {
 	}
 	if !(f.frameIsIntra || f.errorRes) {
 		w.F(f.primaryRef, 3)
+	}
+	if s.decoderModel {
+		w.Bit(0) // buffer_removal_time_present_flag
 	}
 	if !(f.frameType == spec.SWITCH_FRAME || (f.frameType == spec.KEY_FRAME && f.showFrame)) {
 		w.F(f.refreshFlags, 8)

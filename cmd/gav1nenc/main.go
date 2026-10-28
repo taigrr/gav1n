@@ -62,6 +62,11 @@ func main() {
 	srMode := flag.Int("superres-mode", 0, "superres: 0 off, 1 fixed, 2 qindex threshold")
 	srDenom := flag.Int("superres-denominator", 0, "superres denominator 9..16")
 	srQThresh := flag.Int("superres-qthresh", 0, "superres qindex threshold (mode 2)")
+	timingInfo := flag.String("timing-info", "", "timing_info in the sequence header: constant, model (with decoder model)")
+	level := flag.Int("level", 0, "Annex A level as major*10+minor (e.g. 51); 0 = automatic, 255 = maximum parameters")
+	highTier := flag.Bool("high-tier", false, "signal seq_tier 1 (levels 4.0 and up)")
+	displayDelay := flag.Bool("display-delay", false, "signal initial_display_delay")
+	annexb := flag.Bool("annexb", false, "write an Annex B bitstream (length-delimited temporal units, no IVF)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
 	deltaLF := flag.Int("delta-lf", 0, "per-superblock loop filter deltas with delta q: 0 off, 1 single, 2 multi")
@@ -107,6 +112,7 @@ func main() {
 		StillPicture: *still, ReducedStillHeader: *reducedStill, NoIntraBC: *noIntraBC,
 		ResizeMode: gav1n.ResizeMode(*resizeMode), ResizeDenom: *resizeDenom, ResizeKFDenom: *resizeKFDenom,
 		SuperresMode: gav1n.SuperresMode(*srMode), SuperresDenom: *srDenom, SuperresQThreshold: *srQThresh,
+		AnnexB: *annexb,
 	}
 	if *speed == 0 {
 		opts.Speed = 1
@@ -117,6 +123,17 @@ func main() {
 		os.Exit(2)
 	}
 	opts.ScalabilityMode = sm
+	switch *timingInfo {
+	case "":
+	case "constant":
+		opts.TimingInfo = true
+	case "model":
+		opts.TimingInfo, opts.DecoderModel = true, true
+	default:
+		fmt.Fprintf(os.Stderr, "unknown -timing-info %q\n", *timingInfo)
+		os.Exit(2)
+	}
+	opts.Level, opts.HighTier, opts.DisplayDelay = *level, *highTier, *displayDelay
 	opts.AQMode, opts.DeltaLF, opts.QuantMatrix = gav1n.AQMode(*aqMode), *deltaLF, *qm
 	switch *tune {
 	case "psnr":
@@ -217,13 +234,16 @@ func main() {
 	}
 	defer of.Close()
 	bw := bufio.NewWriterSize(of, 1<<20)
-	iw, err := ivf.NewWriter(bw, ivf.Header{
-		FourCC: [4]byte{'A', 'V', '0', '1'},
-		Width:  uint16(h.Width), Height: uint16(h.Height),
-		TimebaseDen: uint32(opts.FrameRateNum), TimebaseNum: uint32(opts.FrameRateDen),
-	})
-	if err != nil {
-		log.Fatal(err)
+	var iw *ivf.Writer
+	if !*annexb {
+		iw, err = ivf.NewWriter(bw, ivf.Header{
+			FourCC: [4]byte{'A', 'V', '0', '1'},
+			Width:  uint16(h.Width), Height: uint16(h.Height),
+			TimebaseDen: uint32(opts.FrameRateNum), TimebaseNum: uint32(opts.FrameRateDen),
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	var ps *psnrState
@@ -242,7 +262,12 @@ func main() {
 	var totalBytes int64
 	write := func(pkts []gav1n.Packet) {
 		for _, p := range pkts {
-			if err := iw.WriteFrame(p.PTS, p.Data); err != nil {
+			if iw != nil {
+				err = iw.WriteFrame(p.PTS, p.Data)
+			} else {
+				_, err = bw.Write(p.Data)
+			}
+			if err != nil {
 				log.Fatal(err)
 			}
 			totalBytes += int64(len(p.Data))
@@ -280,8 +305,10 @@ func main() {
 		log.Fatal(err)
 	}
 	write(pkts)
-	if err := iw.Close(); err != nil {
-		log.Fatal(err)
+	if iw != nil {
+		if err := iw.Close(); err != nil {
+			log.Fatal(err)
+		}
 	}
 	if err := bw.Flush(); err != nil {
 		log.Fatal(err)

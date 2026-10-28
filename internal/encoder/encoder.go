@@ -78,6 +78,9 @@ type Picture struct {
 	Pix8   [3][]uint8
 	Pix16  [3][]uint16
 	Stride [3]int
+	// Metadata holds metadata OBU payloads (metadata_obu() including
+	// trailing bits) sent in the temporal unit that shows this frame.
+	Metadata [][]byte
 }
 
 // ErrConfig reports an invalid configuration.
@@ -196,7 +199,7 @@ func New(cfg Config) (*Encoder, error) {
 	if s.subX == 0 && s.subY == 1 {
 		return nil, fmt.Errorf("%w: 4:4:0 subsampling", ErrConfig)
 	}
-	s.levelIdx = 31
+	e.setupLevel()
 	s.filterIntra = true
 	s.intraEdge = true
 	s.cdef = true
