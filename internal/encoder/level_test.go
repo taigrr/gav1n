@@ -134,3 +134,18 @@ func TestTimingDecoderModel(t *testing.T) {
 		}
 	}
 }
+
+func TestLevelExplicitTiles(t *testing.T) {
+	for _, c := range []struct {
+		ws   []int
+		want int
+	}{{nil, 5}, {[]int{4, 3}, 5}, {[]int{3}, 8}, {[]int{2}, 16}, {[]int{1}, 31}} {
+		enc, err := New(Config{Width: 1280, Height: 720, BitDepth: 8, SubX: 1, SubY: 1, Speed: 9, QIndex: 100, Threads: 1, TileWidthsSB: c.ws})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if enc.seq.levelIdx != c.want {
+			t.Errorf("widths %v: level %d, want %d", c.ws, enc.seq.levelIdx, c.want)
+		}
+	}
+}

@@ -81,8 +81,11 @@ func (e *Encoder) setupLevel() {
 		s.levelIdx = cfg.Level - 1
 		s.tier = b2i(cfg.HighTier && s.levelIdx > 7 && s.levelIdx != 31)
 	default:
-		s.levelIdx, s.tier = pickLevel(cfg.Width, cfg.Height, fps, 1<<uint(cfg.TileColsLog2), 1<<uint(cfg.TileRowsLog2),
-			kbps, cfg.QIndex == 0)
+		// the actual tile layout (explicit sizes, clipping to the spec
+		// limits) of a full-size frame
+		fp := e.baseFrameParams(0)
+		fp.tileLayout(s)
+		s.levelIdx, s.tier = pickLevel(cfg.Width, cfg.Height, fps, fp.tileCols, fp.tileRows, kbps, cfg.QIndex == 0)
 		if cfg.HighTier && s.levelIdx > 7 && s.levelIdx != 31 {
 			s.tier = 1
 		}

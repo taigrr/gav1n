@@ -210,8 +210,6 @@ func New(cfg Config) (*Encoder, error) {
 	if s.subX == 0 && s.subY == 1 {
 		return nil, fmt.Errorf("%w: 4:4:0 subsampling", ErrConfig)
 	}
-	e.setupLevel()
-	s.frameIDs = cfg.FrameIDs && !s.reducedStill
 	s.filterIntra = true
 	s.intraEdge = true
 	s.cdef = true
@@ -234,6 +232,8 @@ func New(cfg Config) (*Encoder, error) {
 	if err := e.setupRC(); err != nil {
 		return nil, err
 	}
+	s.frameIDs = cfg.FrameIDs && !s.reducedStill
+	e.setupLevel()
 	if cfg.BitDepth == 8 {
 		e.core = newCore[uint8](e, &e.cfg)
 	} else {

@@ -26,6 +26,9 @@ const (
 // gmUsed counts frames that code a warping global motion (tests/stats).
 var gmUsed atomic.Int64
 
+// gmTransUsed counts references coded with TRANSLATION global motion.
+var gmTransUsed atomic.Int64
+
 var gmDebug = os.Getenv("GAV1N_GMDBG") != ""
 
 // gmTestOverride, when set (tests), forces the global motion of a reference.
@@ -185,6 +188,9 @@ func (fe *frameEnc[P]) setupGlobalMotion(fp *frameParams) {
 	}
 	used := false
 	for _, ref := range fe.activeRefs {
+		if fp.gm.typ[ref] == spec.TRANSLATION {
+			gmTransUsed.Add(1)
+		}
 		if fp.gm.typ[ref] > spec.TRANSLATION {
 			p := fp.gm.params[ref]
 			_, fe.mt.gmWarp[ref] = mc.SetupShear(&p)
@@ -206,7 +212,10 @@ func (fe *frameEnc[P]) estimateGm(src, ref []gmPlane[P], bsz, refName int, prev 
 	segStride := (w + gmSegBlock - 1) / gmSegBlock
 	bestAdv := gmErrAdvTr
 	ctx := &gmErrCtx[P]{src: src[0], ref: ref[0], bitDepth: fe.bitDepth}
-	for _, typ := range [2]int{spec.ROTZOOM, spec.AFFINE} {
+	for _, typ := range [3]int{spec.TRANSLATION, spec.ROTZOOM, spec.AFFINE} {
+		if typ == spec.TRANSLATION && !(fe.sp.gmTrans || gmTranslation) {
+			continue
+		}
 		model, inl, ok := gmRansac(typ, corr, uint64(refName*4+typ))
 		if gmDebug {
 			n := 0
@@ -219,7 +228,10 @@ func (fe *frameEnc[P]) estimateGm(src, ref []gmPlane[P], bsz, refName int, prev 
 			continue
 		}
 		p := gmQuantize(model, typ)
-		if _, ok := mc.SetupShear(&p); !ok || gmTypeOf(&p) <= spec.TRANSLATION {
+		if typ == spec.TRANSLATION {
+			p = gmQuantizeTrans(model, hp)
+		}
+		if _, ok := mc.SetupShear(&p); !ok || gmTypeOf(&p) < typ || gmTypeOf(&p) == spec.IDENTITY {
 			continue
 		}
 		mark := map[int]bool{}
@@ -248,9 +260,15 @@ func (fe *frameEnc[P]) estimateGm(src, ref []gmPlane[P], bsz, refName int, prev 
 		if refErr == 0 {
 			continue
 		}
-		werr := ctx.refine(&p, gmTypeOf(&p), fe.sp.gmRefine, refErr)
+		nRef := fe.sp.gmRefine
+		if typ == spec.TRANSLATION {
+			// refinement steps at the general translation precision would
+			// leave the translation-only precision
+			nRef = 0
+		}
+		werr := ctx.refine(&p, gmTypeOf(&p), nRef, refErr)
 		t := gmTypeOf(&p)
-		if werr == math.MaxInt64 || t <= spec.TRANSLATION {
+		if werr == math.MaxInt64 || t == spec.IDENTITY || (t == spec.TRANSLATION) != (typ == spec.TRANSLATION) {
 			continue
 		}
 		adv := float64(werr) / float64(refErr)
@@ -267,3 +285,8 @@ func (fe *frameEnc[P]) estimateGm(src, ref []gmPlane[P], bsz, refName int, prev 
 	}
 	return outTyp, outP
 }
+
+// gmTranslation forces TRANSLATION global motion candidates at every
+// speed (they measured slightly negative at speed 6, so presets only try
+// them at speed <= 2).
+var gmTranslation = envPct("GAV1N_GMTRANS", 0) != 0

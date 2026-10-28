@@ -55,9 +55,10 @@ type speedCfg struct {
 	compoundLastOnly bool
 	txKeep           int
 	fastPrune        bool
-	gmSearch         int // global motion: 0 off, 1..3 reference subsets
-	gmRefine         int // global motion refinement steps
-	gmMaxSegs        int // max error blocks per warp error (0 = all)
+	gmSearch         int  // global motion: 0 off, 1..3 reference subsets
+	gmTrans          bool // also try TRANSLATION global motion
+	gmRefine         int  // global motion refinement steps
+	gmMaxSegs        int  // max error blocks per warp error (0 = all)
 	obmc             bool
 	localWarp        bool
 	warpRefine       bool
@@ -89,6 +90,7 @@ var speedTweak func(*speedCfg)
 
 func speedPreset(speed int) *speedCfg {
 	s := &speedCfg{
+		gmTrans:      speed <= 2,
 		minBsize:     spec.BLOCK_4X4,
 		maxBsize:     spec.BLOCK_64X64,
 		rect:         true,

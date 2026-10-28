@@ -20,6 +20,8 @@ type dpbSlot struct {
 	golden  bool // low-delay golden frame (kept like a key frame)
 	upW, h  int  // UpscaledWidth, FrameHeight of the frame
 	frameID int  // current_frame_id of the frame
+	layer   int  // pyramid layer
+	coded   int  // coding order index
 }
 
 type queuedPic struct {
@@ -30,6 +32,7 @@ type queuedPic struct {
 
 type gopState struct {
 	frameID    int              // last current_frame_id
+	coded      int              // frames planned (coding order)
 	tuIdx      int              // temporal units since the key frame (decoder model removal times)
 	meta       map[int][][]byte // metadata OBUs per display index (metadata.go)
 	dpb        [spec.NUM_REF_FRAMES]dpbSlot
@@ -730,6 +733,10 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.planAQ(fp, kind)
 	e.assignFrameID(fp)
+	if !key && !e.svc.active() && fp.primaryRef == 0 && primaryRefMode != 0 {
+		fp.primaryRef = e.pickPrimaryRef(fp, layer)
+	}
+	g.coded++
 	fp.tid, fp.sid = tid, e.svc.cur
 	if key {
 		g.tuIdx = 0
@@ -746,7 +753,8 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	for i := 0; i < spec.NUM_REF_FRAMES; i++ {
 		if fp.refreshFlags&(1<<uint(i)) != 0 {
 			g.dpb[i] = dpbSlot{valid: true, disp: d, key: key, pending: !show, golden: golden,
-				upW: fp.codedUpW(&e.seq), h: fp.codedH(&e.seq), frameID: fp.frameID}
+				upW: fp.codedUpW(&e.seq), h: fp.codedH(&e.seq), frameID: fp.frameID,
+				layer: layer, coded: g.coded}
 			e.dpbRefs[i] = fp.outRef
 		}
 	}

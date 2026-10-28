@@ -144,6 +144,19 @@ func gmQuantize(m [6]float64, typ int) [6]int {
 	return p
 }
 
+// gmQuantizeTrans quantizes a translation to the TRANSLATION-only
+// precision of global_motion_params (1/8 pel, 1/4 without high precision
+// mv).
+func gmQuantizeTrans(m [6]float64, hp bool) [6]int {
+	p := gmDefault
+	absBits, precBits := gmParamBits(spec.TRANSLATION, 0, hp)
+	for i := range 2 {
+		v := int(math.Floor(m[i]*float64(int(1)<<uint(precBits)) + 0.5))
+		p[i] = clampI(v, -(1<<uint(absBits)), 1<<uint(absBits)) << uint(spec.WARPEDMODEL_PREC_BITS-precBits)
+	}
+	return p
+}
+
 func gmForceType(p *[6]int, typ int) {
 	switch typ {
 	case spec.IDENTITY:
