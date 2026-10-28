@@ -105,6 +105,9 @@ func (d *Decoder) startFrame() error {
 // in progress; the last tile group launches decoding of the frame.
 func (d *Decoder) tileGroupOBU(data []byte) error {
 	w := d.w
+	if w == nil {
+		return invalidf("tile group without a frame in progress")
+	}
 	fh := &w.fh
 	r := bitio.NewReader(data)
 	numTiles := fh.TileCols * fh.TileRows

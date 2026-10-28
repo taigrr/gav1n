@@ -1,6 +1,8 @@
 package decoder
 
 import (
+	"errors"
+	"fmt"
 	"github.com/taigrr/gav1n/internal/bitio"
 	"github.com/taigrr/gav1n/internal/spec"
 	"sync"
@@ -55,6 +57,8 @@ type Output struct {
 	// Metadata holds the metadata OBU payloads (metadata_obu(), with
 	// trailing bits) of the temporal unit that output this frame.
 	Metadata [][]byte
+	// PTS is the presentation time of that temporal unit (SetPTS).
+	PTS int64
 }
 
 // Options configure a Decoder.
@@ -63,6 +67,10 @@ type Options struct {
 	AllLayers      bool
 	// Threads limits worker goroutines (0 = GOMAXPROCS).
 	Threads int
+	// MaxPixels rejects sequences whose max_frame_width * max_frame_height
+	// exceeds it (ErrUnsupported), bounding memory on untrusted input
+	// (0 = no limit).
+	MaxPixels int
 	// FrameThreads limits frames decoded concurrently (0 = 8).
 	FrameThreads int
 	// SkipFilters disables in-loop filters for debugging (bit 0 deblock,
@@ -121,6 +129,7 @@ type Decoder struct {
 	tileData    []byte
 	inflightMax int // frames in flight (copied to workers) // worker-owned copy of the frame's tile data
 	pending     []pendingOut
+	tuPTS       int64 // PTS given to frames output by the next Decode
 	inflight    []*frameTask
 	finished    chan struct{} // signalled (best effort) when a frame task completes
 	wmu         sync.Mutex
@@ -142,12 +151,28 @@ func (d *Decoder) Sequence() *SequenceHeader { return d.seq }
 // Decode processes a chunk of low-overhead-format OBUs (typically one
 // temporal unit).
 func (d *Decoder) Decode(data []byte) error {
+	err := d.decode(data)
+	if err != nil {
+		d.abandonFrame(err)
+	}
+	if err != nil && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
+		// e.g. reading past the end of an OBU: every decode failure is
+		// reported as an invalid bitstream
+		err = fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return err
+}
+
+func (d *Decoder) decode(data []byte) error {
 	// A temporal unit outputs a single frame unless all layers are requested
 	// (spec 7.18.1): with several spatial layers only the last shown frame of
 	// the unit (the highest layer) is output.
 	first := len(d.pending)
 	d.metaTU = d.metaTU[:0]
 	defer func() {
+		for i := first; i < len(d.pending); i++ {
+			d.pending[i].pts = d.tuPTS
+		}
 		if len(d.metaTU) > 0 && len(d.pending) > first {
 			m := append([][]byte(nil), d.metaTU...)
 			for i := first; i < len(d.pending); i++ {
@@ -223,8 +248,12 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 		if err != nil {
 			return err
 		}
+		if m := d.opts.MaxPixels; m > 0 && s.MaxFrameWidth*s.MaxFrameHeight > m {
+			return fmt.Errorf("%w: max frame size %dx%d exceeds the %d pixel limit", ErrUnsupported, s.MaxFrameWidth, s.MaxFrameHeight, m)
+		}
 		d.seq = s
 	case obuTemporalDelimiter:
+		d.abandonFrame(invalidf("temporal unit ended inside a frame"))
 		d.seenFrameHeader = false
 	case obuFrameHeader, obuRedundantFrameHeader:
 		if d.seq == nil {
@@ -270,3 +299,7 @@ func (d *Decoder) setInvalidRef(i, hint int) {
 }
 
 var traceHeader func(d *Decoder)
+
+// SetPTS sets the presentation time given to the frames output by the next
+// Decode call (its temporal unit).
+func (d *Decoder) SetPTS(pts int64) { d.tuPTS = pts }

@@ -17,6 +17,7 @@ package gav1n
 import (
 	"errors"
 	"fmt"
+	"github.com/taigrr/gav1n/internal/encoder"
 	"image"
 	"sync"
 
@@ -30,6 +31,9 @@ var (
 	ErrUnsupported      = decoder.ErrUnsupported
 	ErrNeedMoreData     = errors.New("gav1n: need more data")
 	ErrClosed           = errors.New("gav1n: decoder closed")
+	// ErrInvalidOption reports an invalid or incompatible EncoderOptions
+	// combination (NewEncoder).
+	ErrInvalidOption = encoder.ErrConfig
 )
 
 // ChromaFormat is the chroma subsampling layout.
@@ -205,6 +209,10 @@ type DecoderOptions struct {
 	AllLayers bool
 	// DisableFilmGrain skips film grain synthesis on output.
 	DisableFilmGrain bool
+	// MaxPixels rejects streams whose maximum frame size (sequence header
+	// max_frame_width * max_frame_height) exceeds it with ErrUnsupported,
+	// bounding memory use on untrusted input (0 = no limit).
+	MaxPixels int
 
 	// LargeScaleTile enables large scale tile decoding (spec 7.3, Annex D):
 	// frames decoded normally become the anchor frames, a frame OBU or frame
@@ -242,6 +250,8 @@ type Decoder struct {
 	d      *decoder.Decoder
 	queue  []decoder.Output
 	closed bool
+	// nextPTS is the PTS Decode gives the next temporal unit
+	nextPTS int64
 }
 
 func releaseOutputs(q []decoder.Output) {
@@ -256,7 +266,7 @@ func NewDecoder(opts DecoderOptions) (*Decoder, error) {
 		opts:   opts,
 		format: opts.Format,
 		d: decoder.New(decoder.Options{
-			OperatingPoint: opts.OperatingPoint, AllLayers: opts.AllLayers, Threads: opts.Threads,
+			OperatingPoint: opts.OperatingPoint, AllLayers: opts.AllLayers, Threads: opts.Threads, MaxPixels: opts.MaxPixels,
 			LargeScaleTile: opts.LargeScaleTile, AnchorFrames: opts.AnchorFrames,
 			TileListOutput: decoder.TileListOutput(opts.TileListOutput),
 		}),
@@ -268,10 +278,22 @@ func NewDecoder(opts DecoderOptions) (*Decoder, error) {
 // units, depending on DecoderOptions.Format.
 func (d *Decoder) Decode(data []byte) error {
 	d.mu.Lock()
+	pts := d.nextPTS
+	d.mu.Unlock()
+	return d.DecodePTS(data, pts)
+}
+
+// DecodePTS is Decode with the presentation time of the temporal unit: the
+// frames it outputs carry it in Frame.PTS. Decode numbers temporal units
+// 0, 1, 2, ... (continuing after the last DecodePTS value). With Annex B
+// input every temporal unit of data gets pts, pts+1, ...
+func (d *Decoder) DecodePTS(data []byte, pts int64) error {
+	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
 		return ErrClosed
 	}
+	d.nextPTS = pts + 1
 	if d.format == FormatAuto && len(data) > 0 {
 		if obu.Detect(data) == obu.FormatAnnexB {
 			d.format = FormatAnnexB
@@ -280,6 +302,7 @@ func (d *Decoder) Decode(data []byte) error {
 		}
 	}
 	if d.format != FormatAnnexB {
+		d.d.SetPTS(pts)
 		err := d.d.Decode(data)
 		d.queue = append(d.queue, d.d.Outputs()...)
 		return err
@@ -290,6 +313,9 @@ func (d *Decoder) Decode(data []byte) error {
 			return errors.Join(ErrInvalidBitstream, err)
 		}
 		data = data[n:]
+		d.d.SetPTS(pts)
+		d.nextPTS = pts + 1
+		pts++
 		err = d.d.Decode(tu.AppendLowOverhead(nil))
 		d.queue = append(d.queue, d.d.Outputs()...)
 		if err != nil {
@@ -328,6 +354,7 @@ func (d *Decoder) NextFrame() (*Frame, error) {
 	}
 	ef := exportFrame(f, o.Seq, grain)
 	ef.Metadata = parseMetadataList(o.Metadata)
+	ef.PTS = o.PTS
 	src := o.Frame
 	ef.release = src.Unref
 	ef.src = src

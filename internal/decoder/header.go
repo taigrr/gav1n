@@ -350,6 +350,9 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 	if r.Err != nil {
 		return invalidf("truncated frame header")
 	}
+	if err := d.checkFilmGrain(&fh.FilmGrain); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1045,4 +1048,30 @@ func clip3(lo, hi, v int) int {
 		return hi
 	}
 	return v
+}
+
+// checkFilmGrain enforces the film_grain_params conformance requirements
+// that the grain synthesis relies on (point counts, increasing values).
+func (d *Decoder) checkFilmGrain(g *FilmGrainParams) error {
+	if !g.ApplyGrain {
+		return nil
+	}
+	if g.NumYPoints > 14 || g.NumCbPoints > 10 || g.NumCrPoints > 10 {
+		return invalidf("film grain: %d/%d/%d scaling points", g.NumYPoints, g.NumCbPoints, g.NumCrPoints)
+	}
+	inc := func(v []int) bool {
+		for i := 1; i < len(v); i++ {
+			if v[i] <= v[i-1] {
+				return false
+			}
+		}
+		return true
+	}
+	if !inc(g.PointYValue[:g.NumYPoints]) || !inc(g.PointCbValue[:g.NumCbPoints]) || !inc(g.PointCrValue[:g.NumCrPoints]) {
+		return invalidf("film grain: scaling point values not increasing")
+	}
+	if d.seq.SubsamplingX == 1 && d.seq.SubsamplingY == 1 && (g.NumCbPoints == 0) != (g.NumCrPoints == 0) {
+		return invalidf("film grain: 4:2:0 with only one chroma plane scaled")
+	}
+	return nil
 }

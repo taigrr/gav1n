@@ -1,6 +1,8 @@
 package decoder
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -106,6 +108,7 @@ type pendingOut struct {
 	applyGrain bool
 	seq        *SequenceHeader
 	meta       [][]byte
+	pts        int64
 }
 
 func (d *Decoder) getWorker() *Decoder {
@@ -131,6 +134,7 @@ func (d *Decoder) putWorker(w *Decoder) {
 }
 
 func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
+	d.abandonFrame(invalidf("frame header before the previous frame's last tile group"))
 	w := d.getWorker()
 	w.opts, w.seq, w.pool, w.refs = d.opts, d.seq, d.pool, d.refs
 	w.frameNum = d.frameNum
@@ -302,7 +306,7 @@ func (d *Decoder) Outputs() []Output {
 			continue
 		}
 		p.task.frame.Ref()
-		out = append(out, Output{Frame: p.task.frame, FilmGrain: p.grain, ApplyGrain: p.applyGrain, Seq: p.seq, Metadata: p.meta})
+		out = append(out, Output{Frame: p.task.frame, FilmGrain: p.grain, ApplyGrain: p.applyGrain, Seq: p.seq, Metadata: p.meta, PTS: p.pts})
 		p.task.release()
 	}
 	return out
@@ -311,6 +315,7 @@ func (d *Decoder) Outputs() []Output {
 // Drain waits for all frames in flight; their outputs become available via
 // Outputs. It returns the first decode error encountered, if any.
 func (d *Decoder) Drain() error {
+	d.abandonFrame(invalidf("incomplete frame at end of stream"))
 	for _, t := range d.inflight {
 		t.wait()
 	}
@@ -324,7 +329,12 @@ func (d *Decoder) Drain() error {
 }
 
 // Err returns the first asynchronous decode error.
-func (d *Decoder) Err() error { return d.err }
+func (d *Decoder) Err() error {
+	if d.err != nil && !errors.Is(d.err, ErrInvalid) && !errors.Is(d.err, ErrUnsupported) {
+		return fmt.Errorf("%w: %w", ErrInvalid, d.err)
+	}
+	return d.err
+}
 
 // innerThreads is the goroutine fan-out used inside one frame (loop
 // restoration stripes, reconstruction of tile columns).
@@ -353,4 +363,24 @@ func (d *Decoder) tileBuf(n int) []byte {
 	off := len(w.tileData)
 	w.tileData = w.tileData[:off+n]
 	return w.tileData[off : off+n : off+n]
+}
+
+// abandonFrame finishes the frame in progress (header parsed, tile groups
+// incomplete) as failed with err, so that frames referencing it fail
+// instead of waiting forever.
+func (d *Decoder) abandonFrame(err error) {
+	w, task := d.w, d.task
+	if task == nil {
+		return
+	}
+	d.w, d.task, d.tileJobs = nil, nil, nil
+	task.err = err
+	for i := range w.refs {
+		w.refs[i].task.release()
+	}
+	task.publishMI()
+	task.publishRows(math.MaxInt32)
+	close(task.done)
+	task.release()
+	d.putWorker(w)
 }
