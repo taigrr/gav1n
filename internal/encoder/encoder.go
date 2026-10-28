@@ -152,6 +152,9 @@ func New(cfg Config) (*Encoder, error) {
 		// layered streams use the low-delay structure
 		cfg.GopSize = 1
 	}
+	if sl > 1 && (cfg.ResizeMode != 0 || cfg.SuperresMode != 0 || cfg.RateControl == RCVBR || cfg.RateControl == RCCBR || cfg.Pass != 0) {
+		return nil, fmt.Errorf("%w: spatial layers with resize, superres or bitrate control", ErrConfig)
+	}
 	if cfg.Threads != 1 && cfg.TileColsLog2 == 0 && cfg.TileRowsLog2 == 0 {
 		th := cfg.Threads
 		if th <= 0 {

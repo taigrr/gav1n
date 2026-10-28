@@ -439,6 +439,9 @@ func (e *Encoder) applyTPL(sc *srcCache, plan []planStep, q []queuedPic, pics []
 }
 
 func (e *Encoder) codeShown(pic *Picture, pts int64, d int, key bool) (Packet, error) {
+	if e.svc.spatial > 1 {
+		return e.codeSpatialTU(pic, pts, d, key)
+	}
 	if key {
 		return e.codeFrame(pic, pts, d, true, true, 0)
 	}
@@ -617,6 +620,7 @@ type frameJob struct {
 	done      chan struct{}
 	rcDone    bool // rate control already accounted the frame
 	tid       int  // temporal layer (scalable streams)
+	sid       int  // spatial layer
 }
 
 func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
@@ -661,7 +665,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
 	}
 	tid := 0
-	if e.svc.active() && !key {
+	if e.svc.active() && d != g.lastKey {
 		tid = e.svc.tid(d - g.lastKey)
 		fp.baseQIdx = svcQ(fp.baseQIdx, tid)
 	}
@@ -682,7 +686,9 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.highPrecMv = fp.baseQIdx < 128
 		fp.useRefMvs = e.seq.refFrameMvs
 		fp.motionSwitch, fp.allowWarped = motionFlags(e.cfg.Speed)
-		e.selectRefs(fp, d)
+		if !e.svc.active() {
+			e.selectRefs(fp, d)
+		}
 		if !show {
 			fp.showable = true
 		}
@@ -693,13 +699,16 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 			fp.refreshFlags = 0
 		}
 		if e.svc.active() {
-			e.svcRefs(fp, tid)
+			e.svcRefs(fp, tid, e.svc.cur)
 		}
 	}
 	if e.applyFrameTools(fp, d, show) {
 		golden = true
 	}
 	e.planResize(fp, key, d)
+	if e.svc.spatial > 1 {
+		e.svcSize(fp, e.svc.cur)
+	}
 	e.planSuperres(fp)
 	if !key {
 		for i := range fp.refSizes {
@@ -731,7 +740,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	}
 	e.setFrameGrain(fp, d)
 	fp.allowIntrabc = fp.frameIsIntra && fp.allowSC && fp.superresDenom == 0 && !e.cfg.NoIntraBC
-	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp, tid: tid,
+	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp, tid: tid, sid: e.svc.cur,
 		done: make(chan struct{})}
 }
 
@@ -778,7 +787,7 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 	} else if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
 	}
-	g.tu = e.writeFrameOBU(g.tu, obuFrame, j.tid, payload)
+	g.tu = e.writeFrameOBU(g.tu, obuFrame, j.tid, j.sid, payload)
 	e.frameNum++
 	if !j.show {
 		return Packet{}, nil
@@ -820,7 +829,7 @@ func (e *Encoder) emitShowExisting(j *frameJob) Packet {
 	if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
 	}
-	g.tu = e.writeFrameOBU(g.tu, obuFrameHeader, 0, w.Bytes())
+	g.tu = e.writeFrameOBU(g.tu, obuFrameHeader, 0, 0, w.Bytes())
 	if e.rc != nil {
 		e.rc.showExisting(len(w.Bytes()) + 2)
 	}

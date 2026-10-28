@@ -200,7 +200,7 @@ func (d *Decoder) Decode(data []byte) error {
 		payload := data[pos : pos+size]
 		data = data[pos+size:]
 		if obuType != obuSequenceHeader && obuType != obuTemporalDelimiter && ext && d.seq != nil &&
-			d.seq.OperatingPointIdc != 0 && !d.opts.AllLayers {
+			d.seq.OperatingPointIdc != 0 {
 			inT := (d.seq.OperatingPointIdc >> uint(tid)) & 1
 			inS := (d.seq.OperatingPointIdc >> uint(sid+8)) & 1
 			if inT == 0 || inS == 0 {

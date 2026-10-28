@@ -55,7 +55,7 @@ func main() {
 	still := flag.Bool("still-picture", false, "encode a single still picture")
 	reducedStill := flag.Bool("reduced-still-header", false, "still picture with reduced sequence header")
 	noIntraBC := flag.Bool("disable-intrabc", false, "disable intra block copy")
-	scal := flag.String("scalability-mode", "", "SVC structure: L1T2, L1T3 (low delay)")
+	scal := flag.String("scalability-mode", "", "SVC structure: L1T2, L1T3, L2T1, L2T2, L3T3 (low delay)")
 	resizeMode := flag.Int("resize-mode", 0, "frame resize: 0 off, 1 fixed, 2 random, 3 dynamic")
 	resizeDenom := flag.Int("resize-denominator", 0, "resize denominator 8..16 (scale 8/denom)")
 	resizeKFDenom := flag.Int("resize-kf-denominator", 0, "key frame resize denominator 8..16")

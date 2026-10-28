@@ -96,9 +96,13 @@ type EncoderOptions struct {
 	ReducedStillHeader bool
 	// NoIntraBC disables intra block copy for screen content.
 	NoIntraBC bool
-	// ScalabilityMode selects a layered (SVC) structure; temporal layer
-	// streams carry one operating point per decodable layer prefix
-	// (DecoderOptions.OperatingPoint 0 = all layers).
+	// ScalabilityMode selects a layered (SVC) structure. Streams carry one
+	// operating point per decodable layer prefix (DecoderOptions.
+	// OperatingPoint 0 = all layers, the highest spatial layer is output;
+	// AllLayers outputs every spatial layer). Spatial layers code each
+	// input frame at 1/2 (and 1/4) size first and predict the larger layers
+	// from it through scaled references; they need constant-quality coding
+	// and no resize/superres.
 	ScalabilityMode ScalabilityMode
 	// TileColsLog2/TileRowsLog2 force a tile layout (0 = automatic).
 	TileColsLog2, TileRowsLog2 int
@@ -478,6 +482,9 @@ const (
 	ScalabilityNone ScalabilityMode = iota
 	ScalabilityL1T2                 // 2 temporal layers
 	ScalabilityL1T3                 // 3 temporal layers
+	ScalabilityL2T1                 // 2 spatial layers (half and full size)
+	ScalabilityL2T2                 // 2 spatial x 2 temporal layers
+	ScalabilityL3T3                 // 3 spatial (quarter, half, full) x 3 temporal
 )
 
 // ParseScalabilityMode parses "L1T2"-style names ("" and "none" = off).
@@ -489,6 +496,12 @@ func ParseScalabilityMode(s string) (ScalabilityMode, error) {
 		return ScalabilityL1T2, nil
 	case "L1T3":
 		return ScalabilityL1T3, nil
+	case "L2T1":
+		return ScalabilityL2T1, nil
+	case "L2T2":
+		return ScalabilityL2T2, nil
+	case "L3T3":
+		return ScalabilityL3T3, nil
 	}
 	return 0, fmt.Errorf("%w: scalability mode %q", ErrUnsupported, s)
 }

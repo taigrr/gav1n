@@ -7,7 +7,8 @@ func TestScalabilityPublic(t *testing.T) {
 	for _, c := range []struct {
 		mode   string
 		counts []int
-	}{{"L1T2", []int{12, 6}}, {"L1T3", []int{12, 6, 3}}} {
+	}{{"L1T2", []int{12, 6}}, {"L1T3", []int{12, 6, 3}}, {"L2T1", []int{12, 12}}, {"L2T2", []int{12, 6, 12, 6}},
+		{"L3T3", []int{12, 6, 3, 12, 6, 3, 12, 6, 3}}} {
 		m, err := ParseScalabilityMode(c.mode)
 		if err != nil {
 			t.Fatal(err)
