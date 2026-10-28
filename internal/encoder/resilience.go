@@ -39,6 +39,8 @@ type ToolConfig struct {
 	SuperresQThresh int
 	// NoIntraBC disables intra block copy on screen content key frames.
 	NoIntraBC bool
+	// Scalability selects a layered (SVC) structure (ScalabilityL1T2...).
+	Scalability int
 }
 
 // encExt is the encoder state of the frame-level tools.

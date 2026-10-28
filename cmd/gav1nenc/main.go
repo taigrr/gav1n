@@ -55,6 +55,7 @@ func main() {
 	still := flag.Bool("still-picture", false, "encode a single still picture")
 	reducedStill := flag.Bool("reduced-still-header", false, "still picture with reduced sequence header")
 	noIntraBC := flag.Bool("disable-intrabc", false, "disable intra block copy")
+	scal := flag.String("scalability-mode", "", "SVC structure: L1T2, L1T3 (low delay)")
 	lag := flag.Int("lag-in-frames", -1, "0 selects low-delay coding (no frame reordering)")
 	aqMode := flag.Int("aq-mode", 0, "adaptive quantization: 0 off, 1 variance, 2 complexity, 3 cyclic refresh, 4 TPL delta q")
 	deltaLF := flag.Int("delta-lf", 0, "per-superblock loop filter deltas with delta q: 0 off, 1 single, 2 multi")
@@ -102,6 +103,12 @@ func main() {
 	if *speed == 0 {
 		opts.Speed = 1
 	}
+	sm, err := gav1n.ParseScalabilityMode(*scal)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	opts.ScalabilityMode = sm
 	opts.AQMode, opts.DeltaLF, opts.QuantMatrix = gav1n.AQMode(*aqMode), *deltaLF, *qm
 	switch *tune {
 	case "psnr":

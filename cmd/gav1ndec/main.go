@@ -70,6 +70,8 @@ func main() {
 	largeScale := flag.Bool("largescale", false, "large scale tile decoding: decode tile list OBUs against anchor frames")
 	anchors := flag.Int("anchors", 0, "with -largescale: number of leading frames that are anchor frames (0 = all frames before the camera frame header)")
 	tileList := flag.String("tilelist", "frame", "with -largescale: tile list output, frame (one frame per tile list) or tiles (one frame per tile)")
+	oppoint := flag.Int("oppoint", 0, "operating point to decode (0 = all layers)")
+	allLayers := flag.Bool("all-layers", false, "output all spatial layers of each temporal unit")
 	flag.Parse()
 	tlOut := gav1n.TileListFrame
 	switch *tileList {
@@ -115,7 +117,8 @@ func main() {
 		y4m = len(*out) > 4 && (*out)[len(*out)-4:] == ".y4m"
 	}
 	dec, _ := gav1n.NewDecoder(gav1n.DecoderOptions{Format: gav1n.FormatLowOverhead, DisableFilmGrain: *noGrain, Threads: *threads,
-		LargeScaleTile: *largeScale, AnchorFrames: *anchors, TileListOutput: tlOut})
+		LargeScaleTile: *largeScale, AnchorFrames: *anchors, TileListOutput: tlOut,
+		OperatingPoint: *oppoint, AllLayers: *allLayers})
 	start := time.Now()
 	n := 0
 	headerDone := false

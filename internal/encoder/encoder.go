@@ -105,6 +105,7 @@ type Encoder struct {
 	tplKeyMap *tplMap
 	ext       encExt
 	rcs       rcState
+	svc       svcState
 }
 
 type frameCore interface {
@@ -140,6 +141,14 @@ func New(cfg Config) (*Encoder, error) {
 	if cfg.QIndex < 0 || cfg.QIndex > 255 {
 		return nil, fmt.Errorf("%w: qindex %d", ErrConfig, cfg.QIndex)
 	}
+	sl, tl, err := svcLayers(cfg.Scalability)
+	if err != nil {
+		return nil, err
+	}
+	if sl*tl > 1 {
+		// layered streams use the low-delay structure
+		cfg.GopSize = 1
+	}
 	if cfg.Threads != 1 && cfg.TileColsLog2 == 0 && cfg.TileRowsLog2 == 0 {
 		th := cfg.Threads
 		if th <= 0 {
@@ -160,7 +169,9 @@ func New(cfg Config) (*Encoder, error) {
 		}
 	}
 	e := &Encoder{cfg: cfg}
+	e.svc = svcState{spatial: sl, temporal: tl}
 	s := &e.seq
+	s.opIdc = e.svc.opIdc()
 	s.width, s.height = cfg.Width, cfg.Height
 	s.widthBits = bitsFor(cfg.Width)
 	s.heightBits = bitsFor(cfg.Height)
@@ -408,11 +419,21 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 	fe.lambda = fe.frameLambda
 	fe.finishAQSearch()
 	t1 := time.Now()
-	fe.pickLoopFilter()
-	t2 := time.Now()
-	fe.saveLRCur()
-	fe.pickCdef()
-	fe.pickLR()
+	var t2 time.Time
+	if fp.lst {
+		// camera tiles are decoded without in-loop filtering (7.3.2)
+		fp.lfLevel = [4]int{}
+		fp.cdefDamping, fp.cdefBits = 3, 0
+		fp.cdefY, fp.cdefUV = [8][2]int{}, [8][2]int{}
+		fp.lrType = [3]int{}
+		t2 = time.Now()
+	} else {
+		fe.pickLoopFilter()
+		t2 = time.Now()
+		fe.saveLRCur()
+		fe.pickCdef()
+		fe.pickLR()
+	}
 	t3 := time.Now()
 	defer func() {
 		if timing {
@@ -455,6 +476,9 @@ func (fe *frameEnc[P]) encode(pic *Picture, fp *frameParams) ([]byte, error) {
 				fe.endCDF = cdf
 			}
 			tileBuf = enc.Finish(tileBuf[:0])
+			if fp.lst {
+				fp.lstTiles = append(fp.lstTiles, append([]byte(nil), tileBuf...))
+			}
 			if tr*fp.tileCols+tc < numTiles-1 {
 				sz := len(tileBuf) - 1
 				for i := 0; i < fp.tileSizeBytes; i++ {

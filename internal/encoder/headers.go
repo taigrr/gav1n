@@ -47,6 +47,7 @@ type seqParams struct {
 	transfer       int
 	matrix         int
 	samplePos      int
+	opIdc          []int // operating_point_idc per operating point
 	seqExt
 }
 
@@ -72,13 +73,19 @@ func (s *seqParams) write() []byte {
 	if s.reducedStill {
 		w.F(s.levelIdx, 5)
 	} else {
-		w.Bit(0)  // timing_info_present_flag
-		w.Bit(0)  // initial_display_delay_present_flag
-		w.F(0, 5) // operating_points_cnt_minus_1
-		w.F(0, 12)
-		w.F(s.levelIdx, 5)
-		if s.levelIdx > 7 {
-			w.Bit(0)
+		w.Bit(0) // timing_info_present_flag
+		w.Bit(0) // initial_display_delay_present_flag
+		ops := s.opIdc
+		if len(ops) == 0 {
+			ops = []int{0}
+		}
+		w.F(len(ops)-1, 5) // operating_points_cnt_minus_1
+		for _, idc := range ops {
+			w.F(idc, 12)
+			w.F(s.levelIdx, 5)
+			if s.levelIdx > 7 {
+				w.Bit(0)
+			}
 		}
 	}
 	w.F(s.widthBits-1, 4)
@@ -149,6 +156,8 @@ func (s *seqParams) write() []byte {
 
 // frameParams carries everything the frame header writer needs.
 type frameParams struct {
+	lst            bool     // large scale tile camera frame (lst.go)
+	lstTiles       [][]byte // coded tile data of a camera frame, raster order
 	frameType      int
 	showFrame      bool
 	showable       bool

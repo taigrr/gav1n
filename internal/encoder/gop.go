@@ -612,6 +612,7 @@ type frameJob struct {
 	err       error
 	done      chan struct{}
 	rcDone    bool // rate control already accounted the frame
+	tid       int  // temporal layer (scalable streams)
 }
 
 func (e *Encoder) codeFrame(pic *Picture, pts int64, d int, key, show bool, layer int) (Packet, error) {
@@ -655,6 +656,11 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	if fp.baseQIdx > 0 && e.tplActive && !key && e.rc == nil {
 		fp.baseQIdx = min(max(e.cfg.QIndex+e.qDelta, 1), 255)
 	}
+	tid := 0
+	if e.svc.active() && !key {
+		tid = e.svc.tid(d - g.lastKey)
+		fp.baseQIdx = svcQ(fp.baseQIdx, tid)
+	}
 	fp.codedLossless = fp.baseQIdx == 0 && e.cfg.QIndex == 0
 	if fp.baseQIdx == 0 && !fp.codedLossless {
 		fp.baseQIdx = 1
@@ -682,6 +688,9 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		if kind == rcLeaf && noLeafRefs {
 			fp.refreshFlags = 0
 		}
+		if e.svc.active() {
+			e.svcRefs(fp, tid)
+		}
 	}
 	if e.applyFrameTools(fp, d, show) {
 		golden = true
@@ -707,7 +716,7 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 	e.setFrameGrain(fp, d)
 	e.planSuperres(fp)
 	fp.allowIntrabc = fp.frameIsIntra && fp.allowSC && fp.superresDenom == 0 && !e.cfg.NoIntraBC
-	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp,
+	return &frameJob{pic: pic, pts: pts, d: d, key: key, show: show, layer: layer, kind: kind, fp: fp, tid: tid,
 		done: make(chan struct{})}
 }
 
@@ -754,7 +763,7 @@ func (e *Encoder) assembleJob(j *frameJob) (Packet, error) {
 	} else if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
 	}
-	g.tu = writeOBU(g.tu, obuFrame, payload)
+	g.tu = e.writeFrameOBU(g.tu, obuFrame, j.tid, payload)
 	e.frameNum++
 	if !j.show {
 		return Packet{}, nil
@@ -796,7 +805,7 @@ func (e *Encoder) emitShowExisting(j *frameJob) Packet {
 	if len(g.tu) == 0 {
 		g.tu = writeOBU(g.tu, obuTemporalDelimiter, nil)
 	}
-	g.tu = writeOBU(g.tu, obuFrameHeader, w.Bytes())
+	g.tu = e.writeFrameOBU(g.tu, obuFrameHeader, 0, w.Bytes())
 	if e.rc != nil {
 		e.rc.showExisting(len(w.Bytes()) + 2)
 	}

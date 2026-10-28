@@ -127,7 +127,7 @@ func (fe *frameEnc[P]) setupGlobalMotion(fp *frameParams) {
 		fp.gmPrev[r] = gmDefault
 	}
 	fe.mt.gmWarp = [spec.TOTAL_REFS_PER_FRAME]bool{}
-	if fp.frameIsIntra {
+	if fp.frameIsIntra || fp.lst {
 		return
 	}
 	if fp.primaryRef != spec.PRIMARY_REF_NONE {

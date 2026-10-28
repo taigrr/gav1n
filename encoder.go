@@ -2,6 +2,7 @@ package gav1n
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/taigrr/gav1n/internal/encoder"
 )
@@ -93,6 +94,12 @@ type EncoderOptions struct {
 	ReducedStillHeader bool
 	// NoIntraBC disables intra block copy for screen content.
 	NoIntraBC bool
+	// ScalabilityMode selects a layered (SVC) structure; temporal layer
+	// streams carry one operating point per decodable layer prefix
+	// (DecoderOptions.OperatingPoint 0 = all layers).
+	ScalabilityMode ScalabilityMode
+	// TileColsLog2/TileRowsLog2 force a tile layout (0 = automatic).
+	TileColsLog2, TileRowsLog2 int
 	// FrameRateNum/FrameRateDen give the frame rate (default 30/1).
 	FrameRateNum, FrameRateDen int
 	// Color is written into the sequence header when any field is non-zero.
@@ -220,7 +227,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		Speed: o.Speed, QIndex: qidx, KeyInt: o.KeyframeInterval,
 		RateControl: rc, BitrateKbps: o.BitrateKbps,
 		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
-		Threads: o.Threads,
+		Threads: o.Threads, TileColsLog2: o.TileColsLog2, TileRowsLog2: o.TileRowsLog2,
 		GopSize: gop,
 		Tune:    int(o.Tune),
 		AQMode:  int(o.AQMode), DeltaLF: o.DeltaLF, QM: o.QuantMatrix,
@@ -228,6 +235,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 			DenoiseLevel: o.DenoiseLevel, FilmGrain: o.FilmGrain, FilmGrainTable: o.FilmGrainTable,
 			ErrorResilient: o.ErrorResilient, SwitchFrameInterval: o.SwitchFrameInterval, ShortRefs: o.ShortRefs,
 			StillPicture: o.StillPicture, ReducedStillHeader: o.ReducedStillHeader, NoIntraBC: o.NoIntraBC,
+			Scalability: int(o.ScalabilityMode),
 		},
 		ColorDescribed: c.Primaries != 0 || c.Transfer != 0 || c.Matrix != 0,
 		Primaries:      c.Primaries, Transfer: c.Transfer, Matrix: c.Matrix,
@@ -260,10 +268,23 @@ func (e *Encoder) Encode(f *Frame) ([]Packet, error) {
 	if e.closed {
 		return nil, ErrClosed
 	}
+	pic, err := e.toPicture(f)
+	if err != nil {
+		return nil, err
+	}
+	pkts, err := e.enc.Encode(pic, f.PTS)
+	if err != nil {
+		return nil, err
+	}
+	return convertPackets(pkts), nil
+}
+
+// toPicture wraps a frame matching the encoder configuration.
+func (e *Encoder) toPicture(f *Frame) (*encoder.Picture, error) {
+	o := &e.opts
 	if f == nil {
 		return nil, fmt.Errorf("%w: nil frame", encoder.ErrConfig)
 	}
-	o := &e.opts
 	if f.Width != o.Width || f.Height != o.Height || f.BitDepth != o.BitDepth || f.Format != o.Format {
 		return nil, fmt.Errorf("%w: frame %dx%d %d-bit %v does not match encoder %dx%d %d-bit %v",
 			encoder.ErrConfig, f.Width, f.Height, f.BitDepth, f.Format, o.Width, o.Height, o.BitDepth, o.Format)
@@ -293,11 +314,48 @@ func (e *Encoder) Encode(f *Frame) ([]Packet, error) {
 		}
 		pic.Stride[p] = pl.Stride
 	}
-	pkts, err := e.enc.Encode(&pic, f.PTS)
+	return &pic, nil
+}
+
+// EncodeLargeScaleTile encodes a large scale tile stream (AV1 spec 7.3,
+// Annex D) on a fresh encoder: the anchor frames, then for every camera
+// frame a tile list OBU with all its tiles, predicted only from
+// anchors[anchorOf[i]]. The first camera temporal unit carries the shared
+// camera frame header. Decode with DecoderOptions.LargeScaleTile. The
+// frame size must be a multiple of 8 and divide into equal tiles
+// (TileColsLog2 / TileRowsLog2); rate control must be constant quality.
+func (e *Encoder) EncodeLargeScaleTile(anchors, cameras []*Frame, anchorOf []int) ([]Packet, error) {
+	if e.closed {
+		return nil, ErrClosed
+	}
+	conv := func(fs []*Frame) ([]*encoder.Picture, error) {
+		var out []*encoder.Picture
+		for _, f := range fs {
+			p, err := e.toPicture(f)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, p)
+		}
+		return out, nil
+	}
+	ap, err := conv(anchors)
 	if err != nil {
 		return nil, err
 	}
-	return convertPackets(pkts), nil
+	cp, err := conv(cameras)
+	if err != nil {
+		return nil, err
+	}
+	res, err := e.enc.EncodeLargeScaleTile(ap, cp, anchorOf)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Packet, len(res.TUs))
+	for i, tu := range res.TUs {
+		out[i] = Packet{Data: tu, PTS: int64(i), Keyframe: i < len(anchors)}
+	}
+	return out, nil
 }
 
 // Flush drains any delayed packets at end of stream.
@@ -344,3 +402,26 @@ func convertPackets(in []encoder.Packet) []Packet {
 // FirstPassStats returns the first-pass statistics of a Pass 1 encoder
 // (complete after Flush).
 func (e *Encoder) FirstPassStats() []byte { return e.enc.FirstPassStats() }
+
+// ScalabilityMode is an AV1 scalability structure (scalability_mode_idc
+// naming: L<spatial layers>T<temporal layers>).
+type ScalabilityMode int
+
+const (
+	ScalabilityNone ScalabilityMode = iota
+	ScalabilityL1T2                 // 2 temporal layers
+	ScalabilityL1T3                 // 3 temporal layers
+)
+
+// ParseScalabilityMode parses "L1T2"-style names ("" and "none" = off).
+func ParseScalabilityMode(s string) (ScalabilityMode, error) {
+	switch strings.ToUpper(s) {
+	case "", "NONE", "L1T1":
+		return ScalabilityNone, nil
+	case "L1T2":
+		return ScalabilityL1T2, nil
+	case "L1T3":
+		return ScalabilityL1T3, nil
+	}
+	return 0, fmt.Errorf("%w: scalability mode %q", ErrUnsupported, s)
+}
