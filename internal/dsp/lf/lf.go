@@ -105,6 +105,14 @@ func FilterEdgeLimits[P pixel.Pixel](buf []P, off, step, pitch, n, filterLen, li
 			n -= 8
 		}
 	}
+	if useSIMD && pitch == 1 && step > 1 {
+		// vertical edge: 8 rows per transposed SIMD block
+		for n >= 8 {
+			filterEdge8T(buf, off, step, filterLen, lim, blim, thr, bitDepth)
+			off += 8 * step
+			n -= 8
+		}
+	}
 	for ; n > 0; n-- {
 		filterSample(buf, off, pitch, filterLen, lim, blim, thr, bitDepth)
 		off += step

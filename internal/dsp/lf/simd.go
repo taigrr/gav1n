@@ -4,6 +4,7 @@ package lf
 
 import (
 	"simd/archsimd"
+	"unsafe"
 
 	"github.com/taigrr/gav1n/internal/pixel"
 )
@@ -12,19 +13,123 @@ import (
 // 16-bit lanes. All candidate filters are evaluated and selected per lane.
 // Thresholds are already scaled by bitDepth.
 func filterEdge8[P pixel.Pixel](buf []P, off, pitch, fl, lim, blim, thr, bd int) {
-	taps := 2
-	switch fl {
-	case 6:
-		taps = 3
-	case 8:
-		taps = 4
-	case 16:
-		taps = 7
-	}
+	taps := tapsOf(fl)
 	var v [14]archsimd.Int16x8
 	for k := 7 - taps; k < 7+taps; k++ {
 		v[k] = load8(buf, off+(k-7)*pitch)
 	}
+	var w [14]archsimd.Int16x8
+	if lo, hi, ok := filterCore(&v, &w, taps, lim, blim, thr, bd); ok {
+		store(buf, off, pitch, &w, lo, hi)
+	}
+}
+
+// filterEdge8T filters 8 consecutive rows across a vertical edge at column
+// off (rows stride apart): the rows are loaded, transposed into tap vectors
+// for filterCore and transposed back.
+func filterEdge8T[P pixel.Pixel](buf []P, off, stride, fl, lim, blim, thr, bd int) {
+	taps := tapsOf(fl)
+	var v [14]archsimd.Int16x8
+	var rl, rr [8]archsimd.Int16x8
+	if taps == 2 {
+		// only p1..q1 are read: neighbouring 4x4 edges may be filtering
+		// the samples beyond them concurrently
+		for y := range 8 {
+			rl[y] = load4mid(buf, off+y*stride-2)
+		}
+		t := transpose8(&rl)
+		copy(v[3:11], t[:])
+	} else if taps <= 4 {
+		for y := range 8 {
+			rl[y] = load8(buf, off+y*stride-4)
+		}
+		t := transpose8(&rl)
+		copy(v[3:11], t[:])
+	} else {
+		for y := range 8 {
+			rl[y] = load8(buf, off+y*stride-8)
+			rr[y] = load8(buf, off+y*stride)
+		}
+		rl, rr = transpose8(&rl), transpose8(&rr)
+		copy(v[0:7], rl[1:8])
+		copy(v[7:14], rr[0:7])
+	}
+	var w [14]archsimd.Int16x8
+	lo, hi, ok := filterCore(&v, &w, taps, lim, blim, thr, bd)
+	if !ok {
+		return
+	}
+	// Only taps [lo, hi) may be written: neighbouring edges (possibly in
+	// another column chunk) own the samples beyond them.
+	if taps <= 4 {
+		copy(rl[:], w[3:11])
+		rl = transpose8(&rl)
+		for y := range 8 {
+			storeSpan(buf, off+y*stride-4, rl[y], lo-3, hi-3)
+		}
+		return
+	}
+	copy(rl[1:8], w[0:7])
+	copy(rr[0:7], w[7:14])
+	rl, rr = transpose8(&rl), transpose8(&rr)
+	for y := range 8 {
+		storeSpan(buf, off+y*stride-8, rl[y], lo+1, 8)
+		storeSpan(buf, off+y*stride, rr[y], 0, hi-7)
+	}
+}
+
+// storeSpan writes lanes [a, b) of x to buf[o+a : o+b].
+func storeSpan[P pixel.Pixel](buf []P, o int, x archsimd.Int16x8, a, b int) {
+	var t [8]int16
+	x.StoreArray(&t)
+	d := buf[o+a : o+b]
+	for i := range d {
+		d[i] = P(t[a+i])
+	}
+}
+
+func tapsOf(fl int) int {
+	switch fl {
+	case 6:
+		return 3
+	case 8:
+		return 4
+	case 16:
+		return 7
+	}
+	return 2
+}
+
+// transpose8 transposes an 8x8 block of 16-bit lanes.
+func transpose8(r *[8]archsimd.Int16x8) (c [8]archsimd.Int16x8) {
+	z16 := func(a, b archsimd.Int16x8) (archsimd.Uint32x4, archsimd.Uint32x4) {
+		return a.InterleaveLo(b).ToBits().ReshapeToUint32s(), a.InterleaveHi(b).ToBits().ReshapeToUint32s()
+	}
+	t0, t1 := z16(r[0], r[1])
+	t2, t3 := z16(r[2], r[3])
+	t4, t5 := z16(r[4], r[5])
+	t6, t7 := z16(r[6], r[7])
+	z32 := func(a, b archsimd.Uint32x4) (archsimd.Uint64x2, archsimd.Uint64x2) {
+		return a.InterleaveLo(b).ReshapeToUint64s(), a.InterleaveHi(b).ReshapeToUint64s()
+	}
+	u0, u1 := z32(t0, t2)
+	u2, u3 := z32(t1, t3)
+	u4, u5 := z32(t4, t6)
+	u6, u7 := z32(t5, t7)
+	z64 := func(a, b archsimd.Uint64x2) (archsimd.Int16x8, archsimd.Int16x8) {
+		return a.InterleaveLo(b).ReshapeToUint16s().BitsToInt16(), a.InterleaveHi(b).ReshapeToUint16s().BitsToInt16()
+	}
+	c[0], c[1] = z64(u0, u4)
+	c[2], c[3] = z64(u1, u5)
+	c[4], c[5] = z64(u2, u6)
+	c[6], c[7] = z64(u3, u7)
+	return
+}
+
+// filterCore runs the edge filter (7.14.6) on tap vectors v[7-taps ..
+// 7+taps) (v[7] = q0); it returns the filtered taps, the modified range
+// and false when no lane is filtered.
+func filterCore(v, w *[14]archsimd.Int16x8, taps, lim, blim, thr, bd int) (lo, hi int, ok bool) {
 	p1, p0, q0, q1 := v[5], v[6], v[7], v[8]
 	ap := p1.Sub(p0).Abs()
 	aq := q1.Sub(q0).Abs()
@@ -38,7 +143,7 @@ func filterEdge8[P pixel.Pixel](buf []P, off, pitch, fl, lim, blim, thr, bd int)
 	comb := p0.Sub(q0).Abs().ShiftAllLeft(1).Add(p1.Sub(q1).Abs().ShiftAllRight(1))
 	fmask := m.LessEqual(archsimd.BroadcastInt16x8(int16(lim))).And(comb.LessEqual(archsimd.BroadcastInt16x8(int16(blim))))
 	if !anyLane(fmask) {
-		return
+		return 0, 0, false
 	}
 	hm := ap.Max(aq)
 	thrV := archsimd.BroadcastInt16x8(int16(thr))
@@ -67,8 +172,8 @@ func filterEdge8[P pixel.Pixel](buf []P, off, pitch, fl, lim, blim, thr, bd int)
 		v[6] = np0.IfElse(fmask, p0)
 		v[7] = nq0.IfElse(fmask, q0)
 		v[8] = nq1.IfElse(fmask, q1)
-		store(buf, off, pitch, &v, 5, 9)
-		return
+		*w = *v
+		return 5, 9, true
 	}
 
 	one := archsimd.BroadcastInt16x8(int16(1 << uint(bd-8)))
@@ -79,15 +184,13 @@ func filterEdge8[P pixel.Pixel](buf []P, off, pitch, fl, lim, blim, thr, bd int)
 	flat := fm.LessEqual(one).And(fmask)
 	narrowSel := fm.Greater(one).And(fmask)
 
-	var lo, hi int
-	var w [14]archsimd.Int16x8
-	w = v
+	*w = *v
 	switch taps {
 	case 3:
-		wide(&w, &v, 0)
+		wide(w, v, 0)
 		lo, hi = 5, 9
 	case 4:
-		wide(&w, &v, 1)
+		wide(w, v, 1)
 		lo, hi = 4, 10
 	default:
 		fm2 := v[0].Sub(p0).Abs().Max(v[13].Sub(q0).Abs()).
@@ -95,9 +198,9 @@ func filterEdge8[P pixel.Pixel](buf []P, off, pitch, fl, lim, blim, thr, bd int)
 			Max(v[2].Sub(p0).Abs()).Max(v[11].Sub(q0).Abs())
 		flat2 := fm2.LessEqual(one).And(flat)
 		var w8 [14]archsimd.Int16x8
-		w8 = v
-		wide(&w8, &v, 1)
-		wide(&w, &v, 2)
+		w8 = *v
+		wide(&w8, v, 1)
+		wide(w, v, 2)
 		for k := 1; k < 13; k++ {
 			w[k] = w[k].IfElse(flat2, w8[k])
 		}
@@ -110,7 +213,7 @@ func filterEdge8[P pixel.Pixel](buf []P, off, pitch, fl, lim, blim, thr, bd int)
 	w[6] = np0.IfElse(narrowSel, w[6])
 	w[7] = nq0.IfElse(narrowSel, w[7])
 	w[8] = nq1.IfElse(narrowSel, w[8])
-	store(buf, off, pitch, &w, lo, hi)
+	return lo, hi, true
 }
 
 // wide computes the wide filter (7.14.6.4) outputs into w with a sliding
@@ -170,35 +273,28 @@ func store[P pixel.Pixel](buf []P, off, pitch int, w *[14]archsimd.Int16x8, lo, 
 }
 
 func load8[P pixel.Pixel](buf []P, o int) archsimd.Int16x8 {
-	switch b := any(buf).(type) {
-	case []uint8:
-		var t [16]uint8
-		copy(t[:8], b[o:o+8])
-		return archsimd.LoadUint8x16Array(&t).ExtendLo8ToUint16().ConvertToInt16()
-	case []uint16:
-		return archsimd.LoadUint16x8(b[o : o+8]).ConvertToInt16()
+	if unsafe.Sizeof(P(0)) == 1 {
+		x := *(*uint64)(unsafe.Pointer(&buf[o : o+8][0]))
+		return archsimd.BroadcastUint64x2(x).ReshapeToUint8s().ExtendLo8ToUint16().ConvertToInt16()
 	}
-	var t [8]int16
-	for i := range 8 {
-		t[i] = int16(buf[o+i])
-	}
-	return archsimd.LoadInt16x8Array(&t)
+	return archsimd.LoadUint16x8Array((*[8]uint16)(unsafe.Pointer(&buf[o : o+8][0]))).ConvertToInt16()
 }
 
 func store8[P pixel.Pixel](buf []P, o int, x archsimd.Int16x8) {
-	switch b := any(buf).(type) {
-	case []uint8:
-		var t [16]uint8
-		x.ConvertToUint16().TruncToUint8().StoreArray(&t)
-		copy(b[o:o+8], t[:8])
-		return
-	case []uint16:
-		x.ConvertToUint16().Store(b[o : o+8])
+	if unsafe.Sizeof(P(0)) == 1 {
+		*(*uint64)(unsafe.Pointer(&buf[o : o+8][0])) = x.ConvertToUint16().TruncToUint8().ReshapeToUint64s().GetElem(0)
 		return
 	}
-	var t [8]int16
-	x.StoreArray(&t)
-	for i := range 8 {
-		buf[o+i] = P(t[i])
+	x.ConvertToUint16().StoreArray((*[8]uint16)(unsafe.Pointer(&buf[o : o+8][0])))
+}
+
+// load4mid loads buf[o : o+4] into lanes 2..5 (other lanes zero).
+func load4mid[P pixel.Pixel](buf []P, o int) archsimd.Int16x8 {
+	if unsafe.Sizeof(P(0)) == 1 {
+		x := uint64(*(*uint32)(unsafe.Pointer(&buf[o : o+4][0]))) << 16
+		return archsimd.BroadcastUint64x2(x).ReshapeToUint8s().ExtendLo8ToUint16().ConvertToInt16()
 	}
+	var t [8]uint16
+	copy(t[2:6], unsafe.Slice((*uint16)(unsafe.Pointer(&buf[o : o+4][0])), 4))
+	return archsimd.LoadUint16x8Array(&t).ConvertToInt16()
 }

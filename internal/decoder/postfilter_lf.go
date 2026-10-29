@@ -106,12 +106,13 @@ func lfEdgeParams(d *Decoder, tab *lfLevels, plane, pass, px, py, subX, subY int
 	planeSize := int(spec.Subsampled_Size[info.MiSize][subX][subY])
 	isIntra := info.RefFrame[0] <= spec.INTRA_FRAME
 	var isBlockEdge, isTxEdge bool
+	// block and transform dimensions are powers of two
 	if pass == 0 {
-		isBlockEdge = xP%(4*int(spec.Num_4x4_Blocks_Wide[planeSize])) == 0
-		isTxEdge = xP%int(spec.Tx_Width[txSz]) == 0
+		isBlockEdge = xP&(4*int(spec.Num_4x4_Blocks_Wide[planeSize])-1) == 0
+		isTxEdge = xP&(int(spec.Tx_Width[txSz])-1) == 0
 	} else {
-		isBlockEdge = yP%(4*int(spec.Num_4x4_Blocks_High[planeSize])) == 0
-		isTxEdge = yP%int(spec.Tx_Height[txSz]) == 0
+		isBlockEdge = yP&(4*int(spec.Num_4x4_Blocks_High[planeSize])-1) == 0
+		isTxEdge = yP&(int(spec.Tx_Height[txSz])-1) == 0
 	}
 	if !isTxEdge || !(isBlockEdge || !info.Skip || isIntra) {
 		return 0, 0
