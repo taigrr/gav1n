@@ -4,6 +4,7 @@ package mc
 
 import (
 	"simd/archsimd"
+	"unsafe"
 
 	"github.com/taigrr/gav1n/internal/pixel"
 )
@@ -195,4 +196,37 @@ func distRow(out, a, b []int32, fwd, bck int32, sh int, maxv int32) {
 	if c < w {
 		distRowScalar(out[c:], a[c:], b[c:], fwd, bck, sh, maxv)
 	}
+}
+
+// avgPixelsSIMD is AvgPixels with rounding-average lanes (URHADD / PAVG).
+func avgPixelsSIMD[P pixel.Pixel](dst []P, dstStride int, a []P, aStride int, b []P, bStride, w, h int) bool {
+	if !simdOK || w < 8 {
+		return false
+	}
+	if unsafe.Sizeof(P(0)) == 1 {
+		if w&15 != 0 {
+			return false
+		}
+		for i := range h {
+			d := unsafe.Slice((*uint8)(unsafe.Pointer(&dst[i*dstStride])), w)
+			x := unsafe.Slice((*uint8)(unsafe.Pointer(&a[i*aStride])), w)
+			y := unsafe.Slice((*uint8)(unsafe.Pointer(&b[i*bStride])), w)
+			for j := 0; j < w; j += 16 {
+				archsimd.LoadUint8x16(x[j : j+16]).Average(archsimd.LoadUint8x16(y[j : j+16])).Store(d[j : j+16])
+			}
+		}
+		return true
+	}
+	if w&7 != 0 {
+		return false
+	}
+	for i := range h {
+		d := unsafe.Slice((*uint16)(unsafe.Pointer(&dst[i*dstStride])), w)
+		x := unsafe.Slice((*uint16)(unsafe.Pointer(&a[i*aStride])), w)
+		y := unsafe.Slice((*uint16)(unsafe.Pointer(&b[i*bStride])), w)
+		for j := 0; j < w; j += 8 {
+			archsimd.LoadUint16x8(x[j : j+8]).Average(archsimd.LoadUint16x8(y[j : j+8])).Store(d[j : j+8])
+		}
+	}
+	return true
 }

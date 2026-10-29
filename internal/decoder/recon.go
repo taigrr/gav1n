@@ -429,6 +429,18 @@ func (r *reconImpl[P]) predictInter(t *tileState, plane, x, y, w, h, candRow, ca
 	const ps = mc.MaxBlock
 	singleDirect := !isCompound && !(b.isInter && b.refFrame[1] == spec.INTRA_FRAME)
 	usedDirect := false
+	// compound average of two whole-pixel predictions is (a+b+1)>>1 of the
+	// reference pixels (Round2(a<<s + b<<s, s+1) with s = InterPostRound):
+	// defer them and average directly, skipping the int32 intermediates
+	avgDirect := isCompound && b.compoundType == spec.COMPOUND_AVERAGE
+	type fullpel struct {
+		ok                   bool
+		src, ref             []P
+		stride               int
+		sx, sy, stepX, stepY int
+		lastX, lastY, fx, fy int
+	}
+	var fp [2]fullpel
 	for refList := 0; refList < nref; refList++ {
 		refFrame := int(cand.RefFrame[refList])
 		globalValid := false
@@ -468,6 +480,14 @@ func (r *reconImpl[P]) predictInter(t *tileState, plane, x, y, w, h, candRow, ca
 			if !b.useIntrabc {
 				r.waitRef(t, refFrame, (((sy+(h-1)*stepY)>>10)+6)<<uint(subY))
 			}
+			if avgDirect && stepX == 1<<10 && stepY == 1<<10 && sx&(1<<10-1) < 64 && sy&(1<<10-1) < 64 {
+				x0, y0 := sx>>10, sy>>10
+				if x0 >= 0 && x0+w-1 <= lastX && y0 >= 0 && y0+h-1 <= lastY {
+					fp[refList] = fullpel{ok: true, src: ref[y0*refStride+x0:], ref: ref, stride: refStride, sx: sx, sy: sy, stepX: stepX, stepY: stepY,
+						lastX: lastX, lastY: lastY, fx: int(cand.InterpFilter[1]), fy: int(cand.InterpFilter[0])}
+					continue
+				}
+			}
 			if singleDirect {
 				mc.PredictSingle(r.planes[plane][y*r.stride[plane]+x:], r.stride[plane], ref, refStride, lastX, lastY, sx, sy, stepX, stepY, w, h,
 					int(cand.InterpFilter[1]), int(cand.InterpFilter[0]), bitDepth, rnd)
@@ -481,6 +501,15 @@ func (r *reconImpl[P]) predictInter(t *tileState, plane, x, y, w, h, candRow, ca
 	pix := r.planes[plane]
 	st := r.stride[plane]
 	dst := pix[y*st+x:]
+	if fp[0].ok && fp[1].ok {
+		mc.AvgPixels(dst, st, fp[0].src, fp[0].stride, fp[1].src, fp[1].stride, w, h)
+		return
+	}
+	for i := range fp {
+		if f := &fp[i]; f.ok {
+			mc.BlockInterPred(r.preds[i][:], ps, f.ref, f.stride, f.lastX, f.lastY, f.sx, f.sy, f.stepX, f.stepY, w, h, f.fx, f.fy, rnd)
+		}
+	}
 	isII := b.isInter && b.refFrame[1] == spec.INTRA_FRAME
 	switch {
 	case b.compoundType == spec.COMPOUND_WEDGE && plane == 0:

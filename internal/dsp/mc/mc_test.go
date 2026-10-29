@@ -520,3 +520,24 @@ func TestBlockInterPredU8Small(t *testing.T) {
 		}
 	}
 }
+
+func TestAvgPixels(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	for _, w := range []int{4, 8, 16, 24, 32, 64, 128} {
+		for _, h := range []int{4, 8, 32} {
+			a8, b8, d8 := make([]uint8, w*h), make([]uint8, w*h), make([]uint8, w*h)
+			a16, b16, d16 := make([]uint16, w*h), make([]uint16, w*h), make([]uint16, w*h)
+			for i := range a8 {
+				a8[i], b8[i] = uint8(rng.IntN(256)), uint8(rng.IntN(256))
+				a16[i], b16[i] = uint16(rng.IntN(4096)), uint16(rng.IntN(4096))
+			}
+			AvgPixels(d8, w, a8, w, b8, w, w, h)
+			AvgPixels(d16, w, a16, w, b16, w, w, h)
+			for i := range d8 {
+				if int(d8[i]) != (int(a8[i])+int(b8[i])+1)>>1 || int(d16[i]) != (int(a16[i])+int(b16[i])+1)>>1 {
+					t.Fatalf("w %d h %d i %d", w, h, i)
+				}
+			}
+		}
+	}
+}

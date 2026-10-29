@@ -129,3 +129,32 @@ func hBlockU8w4(d []int32, dStride int, s []uint8, sStride, h int, k *[8]archsim
 		}
 	}
 }
+
+// avgPutSIMD is Avg fused: Clip1(Round2(p0+p1, sh)) narrowed and stored
+// without the int32 row round trip.
+func avgPutSIMD[P pixel.Pixel](dst []P, dstStride int, p0, p1 []int32, predStride, w, h, sh, bitDepth int) bool {
+	if w < 8 || w&7 != 0 {
+		return false
+	}
+	zero := archsimd.BroadcastInt32x4(0)
+	mx := archsimd.BroadcastInt32x4(int32(1)<<bitDepth - 1)
+	bias := archsimd.BroadcastInt32x4(int32(1) << (sh - 1))
+	s := uint64(sh)
+	for i := range h {
+		a := p0[i*predStride : i*predStride+w]
+		b := p1[i*predStride : i*predStride+w]
+		d := dst[i*dstStride : i*dstStride+w]
+		for j := 0; j < w; j += 8 {
+			lo := archsimd.LoadInt32x4(a[j : j+4]).Add(archsimd.LoadInt32x4(b[j : j+4])).Add(bias).ShiftAllRight(s).Max(zero).Min(mx).SaturateToUint16()
+			hi := archsimd.LoadInt32x4(a[j+4 : j+8]).Add(archsimd.LoadInt32x4(b[j+4 : j+8])).Add(bias).ShiftAllRight(s).Max(zero).Min(mx).SaturateToUint16()
+			v := lo.ReshapeToUint64s().InterleaveLo(hi.ReshapeToUint64s())
+			p := unsafe.Pointer(&d[j : j+8][0])
+			if unsafe.Sizeof(P(0)) == 1 {
+				*(*uint64)(p) = v.ReshapeToUint16s().TruncToUint8().ReshapeToUint64s().GetElem(0)
+			} else {
+				v.ReshapeToUint16s().StoreArray((*[8]uint16)(p))
+			}
+		}
+	}
+	return true
+}

@@ -35,3 +35,11 @@ func warp8x8SIMD[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, 
 func predScaledSIMD[P pixel.Pixel](dst []int32, dstStride int, ref []P, refStride, lastX, lastY, x, y, xStep, yStep, w, h, fx, fy int, rnd Rounding) bool {
 	return false
 }
+
+func avgPutSIMD[P pixel.Pixel](dst []P, dstStride int, p0, p1 []int32, predStride, w, h, sh, bitDepth int) bool {
+	return false
+}
+
+func avgPixelsSIMD[P pixel.Pixel](dst []P, dstStride int, a []P, aStride int, b []P, bStride, w, h int) bool {
+	return false
+}

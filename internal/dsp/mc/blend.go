@@ -1,6 +1,10 @@
 package mc
 
-import "github.com/taigrr/gav1n/internal/pixel"
+import (
+	"unsafe"
+
+	"github.com/taigrr/gav1n/internal/pixel"
+)
 
 func storeRow[P pixel.Pixel](dst []P, src []int32) {
 	// src is already clipped to the pixel range, so Put is a plain store.
@@ -31,6 +35,9 @@ func Put[P pixel.Pixel](dst []P, dstStride int, pred []int32, predStride, w, h, 
 // Avg is the COMPOUND_AVERAGE output:
 // Clip1(Round2(p0 + p1, 1 + InterPostRound)).
 func Avg[P pixel.Pixel](dst []P, dstStride int, p0, p1 []int32, predStride, w, h, bitDepth int, rnd Rounding) {
+	if avgPutSIMD(dst, dstStride, p0, p1, predStride, w, h, 1+rnd.PostRound, bitDepth) {
+		return
+	}
 	var tmp [MaxBlock]int32
 	maxv := int32(1)<<bitDepth - 1
 	for i := range h {
@@ -142,6 +149,51 @@ func OverlapBlend[P pixel.Pixel](dst []P, dstStride int, obmc []P, obmcStride, w
 		for j := range d {
 			m := uint32(mk[j])
 			d[j] = P((m*uint32(d[j]) + (64-m)*uint32(o[j]) + 32) >> 6)
+		}
+	}
+}
+
+// AvgPixels writes (a+b+1)>>1 of two w x h pixel blocks: the
+// COMPOUND_AVERAGE output of two whole-pixel, unscaled predictions.
+func AvgPixels[P pixel.Pixel](dst []P, dstStride int, a []P, aStride int, b []P, bStride, w, h int) {
+	if avgPixelsSIMD(dst, dstStride, a, aStride, b, bStride, w, h) {
+		return
+	}
+	if w&3 == 0 {
+		avgPixelsSWAR(dst, dstStride, a, aStride, b, bStride, w, h)
+		return
+	}
+	for i := range h {
+		d := dst[i*dstStride : i*dstStride+w]
+		ar := a[i*aStride : i*aStride+w]
+		br := b[i*bStride : i*bStride+w]
+		for j := range d {
+			d[j] = P((uint32(ar[j]) + uint32(br[j]) + 1) >> 1)
+		}
+	}
+}
+
+// avgPixelsSWAR averages 8 (8-bit) or 4 (16-bit) samples per uint64 with
+// the rounding-up identity avg = (a|b) - ((a^b)>>1 & ~msb), w%4 == 0.
+func avgPixelsSWAR[P pixel.Pixel](dst []P, dstStride int, a []P, aStride int, b []P, bStride, w, h int) {
+	size := int(unsafe.Sizeof(P(0)))
+	mask := uint64(0x7f7f7f7f7f7f7f7f)
+	if size == 2 {
+		mask = 0x7fff7fff7fff7fff
+	}
+	per := 8 / size // samples per uint64
+	for i := range h {
+		d := dst[i*dstStride : i*dstStride+w]
+		x := a[i*aStride : i*aStride+w]
+		y := b[i*bStride : i*bStride+w]
+		j := 0
+		for ; j+per <= w; j += per {
+			u := *(*uint64)(unsafe.Pointer(&x[j]))
+			v := *(*uint64)(unsafe.Pointer(&y[j]))
+			*(*uint64)(unsafe.Pointer(&d[j])) = (u | v) - ((u ^ v) >> 1 & mask)
+		}
+		for ; j < w; j++ {
+			d[j] = P((uint32(x[j]) + uint32(y[j]) + 1) >> 1)
 		}
 	}
 }

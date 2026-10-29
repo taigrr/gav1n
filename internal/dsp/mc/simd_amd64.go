@@ -45,3 +45,7 @@ type shiftArg = uint64
 
 func mkShift(n uint64) shiftArg                           { return n }
 func sra(v archsimd.Int32x4, s shiftArg) archsimd.Int32x4 { return v.ShiftAllRight(s) }
+
+func avgPutSIMD[P pixel.Pixel](dst []P, dstStride int, p0, p1 []int32, predStride, w, h, sh, bitDepth int) bool {
+	return false
+}
