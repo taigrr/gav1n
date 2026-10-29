@@ -285,10 +285,12 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 	}
 	if err := decode(jobs); err != nil {
 		task.err = err
-		if w.cur != nil {
+		// task.frame may already alias w.cur (published to dependent
+		// frames); the task owns that reference and drops it on release
+		if w.cur != nil && w.cur != task.frame {
 			w.cur.Unref()
-			w.cur = nil
 		}
+		w.cur = nil
 	}
 }
 

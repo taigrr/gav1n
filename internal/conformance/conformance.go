@@ -189,6 +189,40 @@ var extraMu sync.Mutex
 
 var frameFileRE = regexp.MustCompile(`^f-(\d+)x(\d+)-(\d+)\.yuv$`)
 
+// md5LineRE matches a libaom test vector .md5 line: the md5 of one frame
+// as written by aomdec --rawvideo (i420 framing; 16-bit little-endian
+// samples above 8 bits; monochrome with neutral chroma planes).
+var md5LineRE = regexp.MustCompile(`^([0-9a-f]{32})\s+\S*-(\d+)x(\d+)-(\d+)\.i420$`)
+
+// loadMD5 builds a reference from the libaom .md5 file shipped with a
+// conformance vector (used when aomdec is unavailable). Its frames have no
+// raw data, so a mismatch reports only the frame.
+func loadMD5(name, path string) (*Ref, error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	r := &Ref{Name: name}
+	sc := bufio.NewScanner(fh)
+	for sc.Scan() {
+		m := md5LineRE.FindStringSubmatch(strings.TrimSpace(sc.Text()))
+		if m == nil {
+			continue
+		}
+		w, _ := strconv.Atoi(m[2])
+		h, _ := strconv.Atoi(m[3])
+		r.Frames = append(r.Frames, RefFrame{Width: w, Height: h, MD5: m[1]})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if len(r.Frames) == 0 {
+		return nil, errors.New("conformance: empty .md5")
+	}
+	return r, nil
+}
+
 // Reference returns the reference decode of vector name, running aomdec and
 // caching under testdata/ref/<name>/ when not already present.
 func Reference(name string) (*Ref, error) {
@@ -208,7 +242,17 @@ func Reference(name string) (*Ref, error) {
 		return r, nil
 	}
 	if _, err := exec.LookPath("aomdec"); err != nil {
-		return nil, fmt.Errorf("conformance: aomdec not found: %w", err)
+		md := src + ".md5"
+		if base, ok := strings.CutSuffix(filepath.Base(name), AnnexBSuffix); ok {
+			// an Annex B conversion decodes like its IVF source vector
+			if p, err := VectorPath(base); err == nil {
+				md = p + ".md5"
+			}
+		}
+		if r, merr := loadMD5(name, md); merr == nil {
+			return r, nil
+		}
+		return nil, fmt.Errorf("conformance: aomdec not found and no .md5: %w", err)
 	}
 	f, err := probeFormat(src)
 	if err != nil {
@@ -397,8 +441,12 @@ func Compare(t testing.TB, name string, decode func(ivfData []byte) ([][]byte, e
 	for i := range n {
 		rf := ref.Frames[i]
 		sum := md5.Sum(frames[i])
-		if hex.EncodeToString(sum[:]) == rf.MD5 {
+		if hex.EncodeToString(sum[:]) == rf.MD5 || rf.Path == "" && monoMD5(frames[i], rf) {
 			continue
+		}
+
+		if rf.Path == "" {
+			t.Fatalf("%s: frame %d md5 %s, want %s (.md5 reference)", name, i, hex.EncodeToString(sum[:]), rf.MD5)
 		}
 		want, err := rf.Data()
 		if err != nil {
@@ -477,4 +525,42 @@ func AnnexBVector(name string) (string, error) {
 		return "", err
 	}
 	return dst, os.Rename(tmp.Name(), dst)
+}
+
+// monoBitDepth guesses the bit depth of 16-bit little-endian samples from
+// their maximum (10 unless a sample needs 12 bits).
+func monoBitDepth(b []byte) int {
+	for i := 0; i+1 < len(b); i += 2 {
+		if int(b[i])|int(b[i+1])<<8 >= 1<<10 {
+			return 12
+		}
+	}
+	return 10
+}
+
+// monoMD5 reports whether a monochrome frame (luma only) matches a libaom
+// .md5 entry, which hashes the luma plane followed by neutral 4:2:0 chroma.
+func monoMD5(frame []byte, rf RefFrame) bool {
+	for bps := 1; bps <= 2; bps++ {
+		if len(frame) != rf.Width*rf.Height*bps {
+			continue
+		}
+		c := ((rf.Width + 1) / 2) * ((rf.Height + 1) / 2)
+		buf := append([]byte(nil), frame...)
+		v := 0x80
+		if bps == 2 {
+			v = 1 << uint(monoBitDepth(frame)-1)
+		}
+		for k := 0; k < 2*c; k++ {
+			if bps == 1 {
+				buf = append(buf, byte(v))
+			} else {
+				buf = append(buf, byte(v), byte(v>>8))
+			}
+		}
+		if ms := md5.Sum(buf); hex.EncodeToString(ms[:]) == rf.MD5 {
+			return true
+		}
+	}
+	return false
 }

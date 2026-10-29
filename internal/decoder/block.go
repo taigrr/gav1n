@@ -180,6 +180,9 @@ func (t *tileState) decodeBlock(r, c, subSize int) error {
 	}
 	if t.fh.FrameIsIntra {
 		t.intraFrameModeInfo()
+		if b.useIntrabc && !t.dvValid() {
+			return invalidf("intrabc dv %v invalid at mi (%d,%d)", b.mv[0], r, c)
+		}
 	} else {
 		t.interFrameModeInfo()
 	}
@@ -797,3 +800,56 @@ func findTxSize(w, h int) int {
 }
 
 var traceBlock func(t *tileState)
+
+// dvValid checks the intra block copy displacement vector of the current
+// block against the bitstream conformance requirements (libaom
+// av1_is_dv_valid): whole pixels, inside the tile, and pointing into the
+// already decoded area at least INTRABC_DELAY_SB64 superblocks back.
+// Without it an invalid stream would read pixels that another tile worker
+// is still writing.
+func (t *tileState) dvValid() bool {
+	b := &t.b
+	dv := b.mv[0]
+	if dv[0]&7 != 0 || dv[1]&7 != 0 {
+		return false
+	}
+	const scale = 8 // SCALE_PX_TO_MV
+	bw, bh := b.bw4*4, b.bh4*4
+	srcTop := b.miRow*spec.MI_SIZE*scale + int(dv[0])
+	srcLeft := b.miCol*spec.MI_SIZE*scale + int(dv[1])
+	srcBottom := srcTop + bh*scale
+	srcRight := srcLeft + bw*scale
+	if srcTop < t.miRowStart*spec.MI_SIZE*scale || srcLeft < t.miColStart*spec.MI_SIZE*scale ||
+		srcBottom > t.miRowEnd*spec.MI_SIZE*scale || srcRight > t.miColEnd*spec.MI_SIZE*scale {
+		return false
+	}
+	if t.seq.NumPlanes > 1 && b.hasChroma {
+		if bw < 8 && t.seq.SubsamplingX != 0 && srcLeft < (t.miColStart*spec.MI_SIZE+4)*scale {
+			return false
+		}
+		if bh < 8 && t.seq.SubsamplingY != 0 && srcTop < (t.miRowStart*spec.MI_SIZE+4)*scale {
+			return false
+		}
+	}
+	sbMi := int(spec.Num_4x4_Blocks_Wide[t.sbSize()])
+	sbPx := sbMi * spec.MI_SIZE
+	activeSbRow := b.miRow / sbMi
+	activeSb64Col := (b.miCol * spec.MI_SIZE) >> 6
+	srcSbRow := ((srcBottom >> 3) - 1) / sbPx
+	srcSb64Col := ((srcRight >> 3) - 1) >> 6
+	totalSb64 := ((t.miColEnd - t.miColStart - 1) >> 4) + 1
+	active := activeSbRow*totalSb64 + activeSb64Col
+	src := srcSbRow*totalSb64 + srcSb64Col
+	if src >= active-spec.INTRABC_DELAY_SB64 {
+		return false
+	}
+	gradient := 1 + spec.INTRABC_DELAY_SB64
+	if sbPx > 64 {
+		gradient++
+	}
+	wf := gradient * (activeSbRow - srcSbRow)
+	if srcSbRow > activeSbRow || srcSb64Col >= activeSb64Col-spec.INTRABC_DELAY_SB64+wf {
+		return false
+	}
+	return true
+}
