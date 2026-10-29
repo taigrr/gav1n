@@ -35,3 +35,12 @@ func upscaleInterior(out, row []int32, pos, stepX int, pmax int32) {
 }
 
 const useSIMD = false
+
+func boxRow(ar, br, vs, vq []int32, r int, n, sc int32, sha, shb uint, oneOverN int32, s *Scratch) bool {
+	return false
+}
+
+func slideRow(vs, vq, out, in []int32) {
+	subRowScalar(vs, vq, out)
+	addRowScalar(vs, vq, in)
+}

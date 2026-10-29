@@ -176,16 +176,18 @@ func boxAB(a, b, rows []int32, w, h, r, eps, bitDepth, step int, s *Scratch) {
 			for k := 0; k < step; k++ {
 				out := i + Pad - r - step + k
 				in := i + Pad + r - step + 1 + k
-				subRow(vs, vq, rows[out*rs:(out+1)*rs])
-				addRow(vs, vq, rows[in*rs:(in+1)*rs])
+				slideRow(vs, vq, rows[out*rs:(out+1)*rs], rows[in*rs:(in+1)*rs])
 			}
+		}
+		ar := a[(i+1)*bw : (i+2)*bw]
+		br := b[(i+1)*bw : (i+2)*bw]
+		if boxRow(ar, br, vs[Pad-1-r:], vq[Pad-1-r:], r, int32(n), sc, sha, shb, oneOverN, s) {
+			continue
 		}
 		hs, hq := s.hs, s.hq
 		hBox(hs, hq, vs[Pad-1-r:], vq[Pad-1-r:], r)
 		z := s.z
 		boxZ(z, hs, hq, int32(n), sc, sha, shb)
-		ar := a[(i+1)*bw : (i+2)*bw]
-		br := b[(i+1)*bw : (i+2)*bw]
 		for j, v := range z {
 			ar[j] = xByXPlus1[v]
 		}

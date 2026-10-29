@@ -249,3 +249,73 @@ func upscaleInterior(out, row []int32, pos, stepX int, pmax int32) {
 	}
 	upscaleInteriorScalar(out[n:], row, pos, stepX, pmax)
 }
+
+// boxRow fuses hBox, boxZ, the a2 lookup and boxB for one output row of
+// the box filter process: ar/br get A and B of bw columns from the
+// vertical window sums vs/vq (vs[0] = leftmost column of output 0).
+func boxRow(ar, br, vs, vq []int32, r int, n, sc int32, sha, shb uint, oneOverN int32, s *Scratch) bool {
+	if !useSIMD {
+		return false
+	}
+	var rnda, rndb int32
+	if sha > 0 {
+		rnda, rndb = 1<<(sha-1), 1<<(shb-1)
+	}
+	cnt := len(ar) &^ 3
+	vra, vrb, vn, zero := bc(rnda), bc(rndb), bc(n), bc(0)
+	vsc := bc(sc).ToBits()
+	rnd := bc(1 << 19).ToBits()
+	lim := bc(255).ToBits()
+	k256, von, m, rnd12 := bc(256), bc(oneOverN), bc(4095), bc(2048)
+	var zt [4]uint32
+	for j := 0; j < cnt; j += 4 {
+		var hs, hq v4
+		if r == 1 {
+			hs = ld(vs[j:]).Add(ld(vs[j+1:])).Add(ld(vs[j+2:]))
+			hq = ld(vq[j:]).Add(ld(vq[j+1:])).Add(ld(vq[j+2:]))
+		} else {
+			hs = ld(vs[j:]).Add(ld(vs[j+1:])).Add(ld(vs[j+2:])).Add(ld(vs[j+3:])).Add(ld(vs[j+4:]))
+			hq = ld(vq[j:]).Add(ld(vq[j+1:])).Add(ld(vq[j+2:])).Add(ld(vq[j+3:])).Add(ld(vq[j+4:]))
+		}
+		aa := hq.Add(vra).ShiftAllRight(uint64(sha))
+		d := hs.Add(vrb).ShiftAllRight(uint64(shb))
+		p := aa.Mul(vn).Sub(d.Mul(d)).Max(zero).ToBits()
+		p.Mul(vsc).Add(rnd).ShiftAllRight(20).Min(lim).StoreArray(&zt)
+		a := archsimd.LoadInt32x4Array(&[4]int32{xByXPlus1[zt[0]], xByXPlus1[zt[1]], xByXPlus1[zt[2]], xByXPlus1[zt[3]]})
+		a.Store(ar[j:])
+		x := k256.Sub(a).Mul(von)
+		x.Mul(hs.ShiftAllRight(12)).Add(x.Mul(hs.And(m)).Add(rnd12).ShiftAllRight(12)).Store(br[j:])
+	}
+	if cnt < len(ar) {
+		t := len(ar) - cnt
+		s.hs = grow(s.hs, t)
+		s.hq = grow(s.hq, t)
+		s.z = grow(s.z, t)
+		hs, hq, z := s.hs[:t], s.hq[:t], s.z[:t]
+		hBoxScalar(hs, hq, vs[cnt:], vq[cnt:], r)
+		boxZScalar(z, hs, hq, n, sc, sha, shb)
+		for j, v := range z {
+			ar[cnt+j] = xByXPlus1[v]
+		}
+		boxBScalar(br[cnt:], ar[cnt:], hs, oneOverN)
+	}
+	return true
+}
+
+// slideRow moves the vertical window by one row: vs += in - out,
+// vq += in*in - out*out.
+func slideRow(vs, vq, out, in []int32) {
+	if !useSIMD {
+		subRowScalar(vs, vq, out)
+		addRowScalar(vs, vq, in)
+		return
+	}
+	n := len(vs) &^ 3
+	for c := 0; c < n; c += 4 {
+		o, i := ld(out[c:]), ld(in[c:])
+		ld(vs[c:]).Add(i.Sub(o)).Store(vs[c:])
+		ld(vq[c:]).Add(i.Mul(i).Sub(o.Mul(o))).Store(vq[c:])
+	}
+	subRowScalar(vs[n:], vq[n:], out[n:])
+	addRowScalar(vs[n:], vq[n:], in[n:])
+}
