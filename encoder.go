@@ -493,12 +493,12 @@ func (e *Encoder) FirstPassStats() []byte { return e.enc.FirstPassStats() }
 type ScalabilityMode int
 
 const (
-	ScalabilityNone ScalabilityMode = iota
-	ScalabilityL1T2                 // 2 temporal layers
-	ScalabilityL1T3                 // 3 temporal layers
-	ScalabilityL2T1                 // 2 spatial layers (half and full size)
-	ScalabilityL2T2                 // 2 spatial x 2 temporal layers
-	ScalabilityL3T3                 // 3 spatial (quarter, half, full) x 3 temporal
+	ScalabilityNone ScalabilityMode = iota // single layer
+	ScalabilityL1T2                        // 2 temporal layers
+	ScalabilityL1T3                        // 3 temporal layers
+	ScalabilityL2T1                        // 2 spatial layers (half and full size)
+	ScalabilityL2T2                        // 2 spatial x 2 temporal layers
+	ScalabilityL3T3                        // 3 spatial (quarter, half, full) x 3 temporal
 )
 
 // ParseScalabilityMode parses "L1T2"-style names ("" and "none" = off).
@@ -524,9 +524,15 @@ func ParseScalabilityMode(s string) (ScalabilityMode, error) {
 type ResizeMode int
 
 const (
+	// ResizeNone codes every frame at the configured size.
 	ResizeNone ResizeMode = iota
+	// ResizeFixed scales inter frames by 8/ResizeDenom and key frames by
+	// 8/ResizeKFDenom.
 	ResizeFixed
+	// ResizeRandom picks a random denominator per frame (testing).
 	ResizeRandom
+	// ResizeDynamic lets rate control step the size down at high
+	// quantizers and back up when quality recovers.
 	ResizeDynamic
 )
 
@@ -534,8 +540,12 @@ const (
 type SuperresMode int
 
 const (
+	// SuperresNone disables superres.
 	SuperresNone SuperresMode = iota
+	// SuperresFixed codes every frame at 8/SuperresDenom of its width.
 	SuperresFixed
+	// SuperresQThresh downscales frames whose qindex exceeds
+	// SuperresQThreshold, more strongly the higher the qindex.
 	SuperresQThresh
 )
 

@@ -24,6 +24,7 @@ const (
 	TypePadding              Type = 15
 )
 
+// String returns the OBU type name.
 func (t Type) String() string {
 	switch t {
 	case TypeSequenceHeader:
@@ -415,6 +416,7 @@ func LowOverheadToAnnexB(tus [][]byte) ([]byte, error) {
 type Format int
 
 const (
+	// FormatUnknown means the format could not be determined.
 	FormatUnknown Format = iota
 	// FormatLowOverhead is the section 5.2 format (OBUs with obu_size).
 	FormatLowOverhead
@@ -422,6 +424,7 @@ const (
 	FormatAnnexB
 )
 
+// String returns the format name.
 func (f Format) String() string {
 	switch f {
 	case FormatLowOverhead:

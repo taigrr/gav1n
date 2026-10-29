@@ -1,3 +1,5 @@
+//go:build gav1ndebug
+
 package decoder
 
 import (
@@ -7,7 +9,8 @@ import (
 	"time"
 )
 
-// GAV1N_TL=path writes a per-frame decode timeline (debugging aid).
+// GAV1N_TL=path writes a per-frame decode timeline (debugging aid; build
+// with -tags gav1ndebug).
 var tl = func() *tlog {
 	p := os.Getenv("GAV1N_TL")
 	if p == "" {

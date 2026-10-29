@@ -47,6 +47,7 @@ const (
 	Chroma400
 )
 
+// String returns the format name ("4:2:0" etc.).
 func (c ChromaFormat) String() string {
 	return [...]string{"4:2:0", "4:2:2", "4:4:4", "4:0:0"}[c]
 }

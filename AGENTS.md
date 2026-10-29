@@ -28,11 +28,18 @@ compliance (all profiles, 8/10/12-bit, 4:0:0/4:2:0/4:2:2/4:4:4), with
 | `internal/dsp/lr` | super-res upscale (7.16), Wiener + self-guided (7.17) |
 | `internal/dsp/fg` | film grain synthesis (7.18.3) |
 | `internal/decoder` | OBU/headers, tile syntax, mode info, MV prediction, orchestration |
+| `internal/encoder` | GOP planning, rate control, RD search, bitstream packing |
+| `internal/conformance` | `.md5` reference checks for conformance vectors |
+| `internal/y4m` | Y4M reader/writer for the CLIs and tests |
+| `internal/tools` | specgen, fetchvectors, genvectors, decbench |
 | root `gav1n` | public API |
 
 ## Public API surface (root package `gav1n` + `ivf`, `obu`)
 
-Everything else stays under `internal/`. Planned exports:
+Everything else stays under `internal/`. Sketch of the exports (see godoc
+for the full current surface; `TestDocCoverage` in doc_test.go fails on any
+undocumented exported identifier in root, ivf and obu, and
+examples_test.go holds runnable Examples):
 
 ```go
 // decoding
@@ -84,7 +91,22 @@ state, CDFs, or DSP kernels.
 
 - Decoder is bit-exact vs libaom on all vectors in testdata (run
   `go test ./internal/decoder -run TestConformance`; filter with
-  `GAV1N_VECTORS=substr`). Always keep this green.
+  `GAV1N_VECTORS=substr`). Always keep this green. Expected output comes
+  from the vector's `.md5` (internal/conformance); aomdec is only used when
+  no md5 exists. Vectors are fetched with `go run ./internal/tools/fetchvectors`.
+- Test commands and timeouts:
+  - encoder suite: `GOEXPERIMENT=simd go test -p 2 -timeout 60m ./internal/encoder`
+    (exceeds the default 10m); `-race` determinism tests need `-timeout` > 40m.
+  - fuzz: `FuzzDecode` (internal/decoder), `FuzzEncode` (internal/encoder).
+  - randomized tool soups: `GAV1N_SOUP=n`, `GAV1N_SOUP_SEED`, `GAV1N_SOUP_LONG=1`
+    (encoder, soup_test.go; `GAV1N_BISECT=seed` bisects a failing case);
+    `GAV1N_APISOUP=n` / `GAV1N_APISOUP_SEED` (root apisoup_test.go).
+  - build tags: `gav1ndebug` (decoder timeline, encoder debug env knobs in
+    debug_on.go), `gav1ntrace` (symbol tracing). Production builds read no
+    environment variables.
+- Measuring speed: the machine is shared, wall time is noisy (±30%). Compare
+  A/B by instructions retired (`/usr/bin/time -l`, min of several runs) and
+  check output identity (`cmp`) at 1 and many threads.
 - Bench streams live in /tmp/bench (regenerate with aomenc from
   `ffmpeg -f lavfi -i "testsrc2=size=1920x1080:rate=30,noise=alls=12:allf=t"`):
   `GOEXPERIMENT=simd go build -o /tmp/gav1ndec ./cmd/gav1ndec && /tmp/gav1ndec [-cpuprofile p] [-o out.yuv] in.ivf`;
@@ -108,6 +130,24 @@ state, CDFs, or DSP kernels.
   (`waitRef` in recon.go). Superres frames use the whole-frame fallback.
   Parsing must never depend on reconstructed pixels.
 - Symbol tracing requires `-tags gav1ntrace` (entropy.Trace is compiled out otherwise).
+
+## Encoder architecture
+
+- `gop.go` plans mini-GOPs (hierarchical altrefs, low delay, forward KF,
+  S-frames, SVC layers); `pipeline.go` runs GOPs as a job pipeline so
+  look-ahead work (first pass, temporal filter, TPL) of the next GOP
+  overlaps coding of the current one. Output must be byte-identical for
+  any thread count (determinism_test.go, pipeline_test.go).
+- Each frame is coded by a core sized for its coded resolution (per-size
+  core pool; superres/resize/scaled refs in scaledref.go, resize.go).
+  Rate control lives in ratectl*.go (CQP/CQ/VBR/CBR, two-pass via firstpass.go).
+- Speed presets are `speedCfg` (search.go) built per speed and per frame
+  type (intra vs inter); partprune.go holds speed>=6 pruning. Public
+  overrides come through `Config.SpeedOverrides` / `-speed-overrides`;
+  `GAV1N_SP` applies the same syntax in tests only (env_test.go), and
+  `speedTweak` lets individual tests force a feature.
+- Post filters: deblock (loopfilter.go), CDEF search (cdefsearch.go), LR
+  search (lr*.go), all parallelized over rows/units.
 
 ## Encoder goals
 
