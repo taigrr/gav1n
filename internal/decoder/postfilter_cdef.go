@@ -290,9 +290,16 @@ func cdefUnit[P pixel.Pixel](d *Decoder, ws *cdefScratch, useRight bool, src, ds
 		}
 		return
 	}
+	// planes whose strengths are both zero are left as they are (dst
+	// already holds the pre-CDEF samples), so they need no padded copy
+	yActive := fh.CdefYPriStrength[idx]|fh.CdefYSecStrength[idx] != 0
+	uvActive := numPlanes > 1 && fh.CdefUVPriStrength[idx]|fh.CdefUVSecStrength[idx] != 0
 	for p := range numPlanes {
-		buildPad(d, ws, useRight, src[p], p, sbr, sbc)
+		if p == 0 && yActive || p > 0 && uvActive {
+			buildPad(d, ws, useRight, src[p], p, sbr, sbc)
+		}
 	}
+	needDir := fh.CdefYPriStrength[idx] != 0 || uvActive && fh.CdefUVPriStrength[idx] != 0
 	if cs.inPlace {
 		cdefSaveLeft(d, ws, src, sbr, sbc)
 	}
@@ -311,17 +318,22 @@ func cdefUnit[P pixel.Pixel](d *Decoder, ws *cdefScratch, useRight bool, src, ds
 			x0, y0 := c*spec.MI_SIZE, r*spec.MI_SIZE
 			// Direction reads the block itself (not yet filtered even in
 			// place), including samples past the region edge.
-			yDir, variance := cdef.Direction(src[0], y0*f.Stride[0]+x0, f.Stride[0], bd)
+			yDir, variance := 0, 0
+			if needDir {
+				yDir, variance = cdef.Direction(src[0], y0*f.Stride[0]+x0, f.Stride[0], bd)
+			}
 			priStr := fh.CdefYPriStrength[idx] << uint(csh)
 			secStr := fh.CdefYSecStrength[idx] << uint(csh)
 			dir := 0
 			if priStr != 0 {
 				dir = yDir
+				priStr = cdef.PriStrength(priStr, variance)
 			}
-			priStr = cdef.PriStrength(priStr, variance)
-			cdef.Filter(dst[0], y0*f.Stride[0]+x0, f.Stride[0], ws.pad[0], po, pw,
-				8, 8, priStr, secStr, fh.CdefDamping+csh, dir, bd)
-			if numPlanes == 1 {
+			if priStr|secStr != 0 {
+				cdef.Filter(dst[0], y0*f.Stride[0]+x0, f.Stride[0], ws.pad[0], po, pw,
+					8, 8, priStr, secStr, fh.CdefDamping+csh, dir, bd)
+			}
+			if !uvActive {
 				continue
 			}
 			priStr = fh.CdefUVPriStrength[idx] << uint(csh)
