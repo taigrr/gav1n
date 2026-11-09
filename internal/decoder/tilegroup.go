@@ -110,7 +110,9 @@ func (d *Decoder) startFrame() error {
 		}
 	}
 	if fh.UseRefFrameMvs {
-		d.motionFieldEstimation()
+		if err := d.motionFieldEstimation(d.mfLazy); err != nil {
+			return err
+		}
 	}
 	return nil
 }

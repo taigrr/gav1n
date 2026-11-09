@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -17,12 +18,18 @@ type frameTask struct {
 	num    int
 	done   chan struct{}
 	miDone chan struct{} // frame, cdf and mi are valid once closed
-	frame  *Frame
-	cdf    *CDFContext
-	mi     *FrameMI
-	saved  *savedState
-	err    error
-	refs   atomic.Int32
+	// early is closed once frame and mi are set, with mi's motion field
+	// filled progressively (mfRows 8x8 rows final); dependent frames that
+	// do not need this frame's CDFs or segment ids can start then.
+	early     chan struct{}
+	earlyOnce sync.Once
+	mfRows    atomic.Int32
+	frame     *Frame
+	cdf       *CDFContext
+	mi        *FrameMI
+	saved     *savedState
+	err       error
+	refs      atomic.Int32
 
 	// rows is the number of luma rows of frame that are final.
 	rows   atomic.Int32
@@ -32,14 +39,42 @@ type frameTask struct {
 }
 
 func newTask() *frameTask {
-	t := &frameTask{done: make(chan struct{}), miDone: make(chan struct{})}
+	t := &frameTask{done: make(chan struct{}), miDone: make(chan struct{}), early: make(chan struct{})}
 	t.cond = sync.NewCond(&t.mu)
 	t.refs.Store(1)
 	return t
 }
 
 // publishMI marks frame/cdf/mi as available to dependent frames.
+// publishEarly marks frame and the progressively filled mi as available.
+func (t *frameTask) publishEarly() { t.earlyOnce.Do(func() { close(t.early) }) }
+
+// publishMf records that 8x8 rows [0, n) of mi's motion field are final.
+func (t *frameTask) publishMf(n int) {
+	if int32(n) <= t.mfRows.Load() {
+		return
+	}
+	t.mu.Lock()
+	t.mfRows.Store(int32(n))
+	t.cond.Broadcast()
+	t.mu.Unlock()
+}
+
+// waitMf blocks until 8x8 rows [0, n) of mi's motion field are final.
+func (t *frameTask) waitMf(n int) {
+	if int32(n) <= t.mfRows.Load() {
+		return
+	}
+	t.mu.Lock()
+	for t.mfRows.Load() < int32(n) {
+		t.cond.Wait()
+	}
+	t.mu.Unlock()
+}
+
 func (t *frameTask) publishMI() {
+	t.publishMf(math.MaxInt32)
+	t.publishEarly()
 	t.miOnce.Do(func() { tlEvent(t.num, "mi", 0); close(t.miDone) })
 }
 
@@ -233,13 +268,22 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 	fh := &w.fh
 	tlEvent(task.num, "start", 0)
 	defer tlEvent(task.num, "end", 0)
-	waitSlot := func(s int) error {
+	// waitSlot waits for reference slot s. full waits for the frame's CDFs
+	// and segment ids (primary_ref_frame); otherwise only the frame and the
+	// progressively published motion field are needed.
+	waitSlot := func(s int, full bool) error {
 		t := w.refs[s].task
 		if t == nil {
 			return nil
 		}
-		<-t.miDone
-		if t.frame == nil || t.mi == nil {
+		t0 := tlStart()
+		if full {
+			<-t.miDone
+		} else {
+			<-t.early
+		}
+		tlSince(w.task.num, "waitslot-"+strconv.Itoa(t.num), t0)
+		if t.frame == nil || t.mi == nil || (full && t.cdf == nil) {
 			if err := t.wait(); err != nil {
 				return err
 			}
@@ -247,7 +291,10 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 				return invalidf("reference frame failed to decode")
 			}
 		}
-		w.refs[s].frame, w.refs[s].cdf, w.refs[s].mi = t.frame, t.cdf, t.mi
+		w.refs[s].frame, w.refs[s].mi = t.frame, t.mi
+		if full {
+			w.refs[s].cdf = t.cdf
+		}
 		return nil
 	}
 	// The frame buffers and per-frame state depend only on the header, so
@@ -266,7 +313,7 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 	}
 	if !fh.FrameIsIntra {
 		for _, s := range fh.RefFrameIdx {
-			if err := waitSlot(s); err != nil {
+			if err := waitSlot(s, false); err != nil {
 				fail(err)
 				return
 			}
@@ -274,7 +321,10 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 	}
 	if fh.PrimaryRefFrame != spec.PRIMARY_REF_NONE {
 		s := fh.RefFrameIdx[fh.PrimaryRefFrame]
-		if err := waitSlot(s); err != nil {
+		if t := w.refs[s].task; t != nil {
+			tlEvent(task.num, "primary", t.num)
+		}
+		if err := waitSlot(s, true); err != nil {
 			fail(err)
 			return
 		}
@@ -289,6 +339,7 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 		w.cdf.InitCoeff(fh.BaseQIdx)
 	}
 	tlEvent(task.num, "refsok", 0)
+	w.mfLazy = w.canPipeline()
 	if err := w.startFrame(); err != nil {
 		task.err = err
 		return

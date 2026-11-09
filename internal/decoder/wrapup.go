@@ -76,6 +76,25 @@ func (d *Decoder) finishMI() {
 	if fh.SegmentationEnabled && !fh.SegmentationUpdateMap {
 		copy(mi.SegmentIDs, d.fs.prevSegmentIDs)
 	}
+	if d.task.saved == nil {
+		d.beginSavedMI()
+	}
+	ss := d.task.saved
+	saved := &ss.mi
+	saved.SegmentIDs = saved.SegmentIDs[:0]
+	if fh.SegmentationEnabled {
+		saved.SegmentIDs = append(saved.SegmentIDs, mi.SegmentIDs[:fh.MiRows*mi.Stride]...)
+	}
+	d.saveMfRows(d.savedMfRows, fh.MiRows>>1)
+	ss.cdf = *d.cdf
+	d.task.cdf = &ss.cdf
+}
+
+// beginSavedMI allocates the saved motion field (7.19) of the frame and
+// attaches it to the task; rows are filled by saveMfRows.
+func (d *Decoder) beginSavedMI() {
+	fh := &d.fh
+	mi := &d.cur.MI
 	// Only the motion vectors at odd (row, col) positions are ever read by
 	// later frames (one per 8x8), so the motion field is stored at 8x8
 	// resolution: MfRefFrames/MfMvs[y8*Stride+x8] with Stride = MiCols>>1.
@@ -86,15 +105,25 @@ func (d *Decoder) finishMI() {
 	saved.MfRefFrames = resizeNoClear(saved.MfRefFrames, h8*w8)
 	saved.MfMvs = resizeNoClear(saved.MfMvs, h8*w8)
 	saved.SegmentIDs = saved.SegmentIDs[:0]
-	if fh.SegmentationEnabled {
-		saved.SegmentIDs = append(saved.SegmentIDs, mi.SegmentIDs[:fh.MiRows*mi.Stride]...)
-	}
-	var refIsBackward [spec.TOTAL_REFS_PER_FRAME]bool
 	for r := spec.LAST_FRAME; r <= spec.ALTREF_FRAME; r++ {
 		refIdx := fh.RefFrameIdx[r-spec.LAST_FRAME]
-		refIsBackward[r] = !fh.FrameIsIntra && d.getRelativeDist(d.refs[refIdx].orderHint, fh.OrderHint) < 0
+		d.mfBackward[r] = !fh.FrameIsIntra && d.getRelativeDist(d.refs[refIdx].orderHint, fh.OrderHint) < 0
 	}
-	for y8 := 0; y8 < h8; y8++ {
+	d.savedMfRows = 0
+	d.task.saved = ss
+	d.task.mi = saved
+}
+
+// saveMfRows runs the motion field motion vector storage process (7.19)
+// for 8x8 rows [y0, y1) (their MI rows must be final) and publishes them.
+func (d *Decoder) saveMfRows(y0, y1 int) {
+	if y0 >= y1 {
+		return
+	}
+	mi := &d.cur.MI
+	saved := d.task.mi
+	w8 := saved.Stride
+	for y8 := y0; y8 < y1; y8++ {
 		srow := (2*y8 + 1) * mi.Stride
 		refs := saved.MfRefFrames[y8*w8 : (y8+1)*w8]
 		mvs := saved.MfMvs[y8*w8 : (y8+1)*w8]
@@ -104,7 +133,7 @@ func (d *Decoder) finishMI() {
 			mvs[x8] = Mv{}
 			for list := 0; list < 2; list++ {
 				r := int(m.RefFrame[list])
-				if r > spec.INTRA_FRAME && refIsBackward[r] {
+				if r > spec.INTRA_FRAME && d.mfBackward[r] {
 					mv := m.Mv[list]
 					if abs(int(mv[0])) <= spec.REFMVS_LIMIT && abs(int(mv[1])) <= spec.REFMVS_LIMIT {
 						refs[x8] = int8(r)
@@ -114,10 +143,8 @@ func (d *Decoder) finishMI() {
 			}
 		}
 	}
-	ss.cdf = *d.cdf
-	d.task.saved = ss
-	d.task.cdf = &ss.cdf
-	d.task.mi = saved
+	d.savedMfRows = y1
+	d.task.publishMf(y1)
 }
 
 // slotFromHeader builds the reference slot metadata for the frame described

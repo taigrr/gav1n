@@ -111,7 +111,12 @@ type Decoder struct {
 	temporalID, spatialID int
 
 	// mf holds MotionFieldMvs for the current frame (owned by mvpred.go).
-	mf motionField
+	mf     motionField
+	mfPlan mfPlan
+	mfLazy bool // motion field bands are projected during parse
+	// saved motion field rows of the frame in progress (7.19)
+	mfBackward  [spec.TOTAL_REFS_PER_FRAME]bool
+	savedMfRows int
 
 	frameNum int
 

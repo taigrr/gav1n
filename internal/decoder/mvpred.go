@@ -89,44 +89,99 @@ func round2Signed(x int, n uint) int {
 	return -((-x + (1 << (n - 1))) >> n)
 }
 
-// motionFieldEstimation implements section 7.9.1.
-func (d *Decoder) motionFieldEstimation() {
+// mfJob is one projection (7.9.2) of the motion field estimation.
+type mfJob struct {
+	dstSign    int
+	smi        *FrameMI
+	task       *frameTask // nil when smi is complete
+	refOffsets [spec.TOTAL_REFS_PER_FRAME]int32
+	curDm      [spec.MAX_FRAME_DISTANCE + 1]int
+	skip       bool // the projection is a no-op (frame distance too large)
+}
+
+// mfPlan holds the projections of the current frame. Projections never
+// leave their 8-row group (MAX_OFFSET_HEIGHT == 0), so the field can be
+// computed group by group ("band" = 64 luma rows), each band applying the
+// jobs in spec order; a band only needs the matching rows of each source
+// frame's saved motion field.
+type mfPlan struct {
+	jobs []mfJob
+	mu   []sync.Mutex // per band
+	done []bool
+}
+
+// motionFieldEstimation implements section 7.9.1. With lazy set the bands
+// are projected on demand by mfEnsureRows (pipelined parse); otherwise the
+// whole field is computed now.
+func (d *Decoder) motionFieldEstimation(lazy bool) error {
 	fh := &d.fh
 	w8, h8 := fh.MiCols>>1, fh.MiRows>>1
 	d.mf.alloc(w8, h8)
 	for dst := spec.LAST_FRAME; dst <= spec.ALTREF_FRAME; dst++ {
 		d.mf.setRefDist(dst, d.getRelativeDist(fh.OrderHint, fh.OrderHints[dst]))
 	}
+	pl := &d.mfPlan
+	pl.jobs = pl.jobs[:0]
+	bands := (h8 + 7) >> 3
+	pl.done = resize(pl.done, bands)
+	clear(pl.done)
+	if len(pl.mu) < bands {
+		pl.mu = make([]sync.Mutex, bands)
+	}
 
 	lastIdx := fh.RefFrameIdx[0]
 	curGoldOrderHint := fh.OrderHints[spec.GOLDEN_FRAME]
 	lastAltOrderHint := d.refs[lastIdx].savedOrderHints[spec.ALTREF_FRAME]
 	if lastAltOrderHint != curGoldOrderHint {
-		d.mfProject(spec.LAST_FRAME, -1)
+		d.mfAddJob(spec.LAST_FRAME, -1)
 	}
 	refStamp := spec.MFMV_STACK_SIZE - 2
 	if d.getRelativeDist(fh.OrderHints[spec.BWDREF_FRAME], fh.OrderHint) > 0 {
-		if d.mfProject(spec.BWDREF_FRAME, 1) {
+		if d.mfAddJob(spec.BWDREF_FRAME, 1) {
 			refStamp--
 		}
 	}
 	if d.getRelativeDist(fh.OrderHints[spec.ALTREF2_FRAME], fh.OrderHint) > 0 {
-		if d.mfProject(spec.ALTREF2_FRAME, 1) {
+		if d.mfAddJob(spec.ALTREF2_FRAME, 1) {
 			refStamp--
 		}
 	}
 	if d.getRelativeDist(fh.OrderHints[spec.ALTREF_FRAME], fh.OrderHint) > 0 && refStamp >= 0 {
-		if d.mfProject(spec.ALTREF_FRAME, 1) {
+		if d.mfAddJob(spec.ALTREF_FRAME, 1) {
 			refStamp--
 		}
 	}
 	if refStamp >= 0 {
-		d.mfProject(spec.LAST2_FRAME, -1)
+		d.mfAddJob(spec.LAST2_FRAME, -1)
 	}
+	if lazy {
+		return nil
+	}
+	nw := max(1, min(d.innerThreads(), bands/2))
+	if nw == 1 {
+		return d.mfEnsureRows(0, fh.MiRows)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, nw)
+	for k := range nw {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[k] = d.mfEnsureRows(16*(k*bands/nw), min(fh.MiRows, 16*((k+1)*bands/nw)))
+		}()
+	}
+	wg.Wait()
+	for _, e := range errs {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
-// mfProject implements the projection process (7.9.2).
-func (d *Decoder) mfProject(src, dstSign int) bool {
+// mfAddJob prepares the projection process (7.9.2) for src; it reports what
+// the projection process returns (false: source unusable).
+func (d *Decoder) mfAddJob(src, dstSign int) bool {
 	fh := &d.fh
 	srcIdx := fh.RefFrameIdx[src-spec.LAST_FRAME]
 	rs := &d.refs[srcIdx]
@@ -139,68 +194,88 @@ func (d *Decoder) mfProject(src, dstSign int) bool {
 	if smi.Stride != w8 || len(smi.MfRefFrames) < h8*w8 {
 		return false
 	}
+	j := mfJob{dstSign: dstSign, smi: smi, task: rs.task}
 	refToCur := d.getRelativeDist(fh.OrderHints[src], fh.OrderHint)
 	if absInt(refToCur) > spec.MAX_FRAME_DISTANCE {
+		j.skip = true
+		d.mfPlan.jobs = append(d.mfPlan.jobs, j)
 		return true
 	}
 	// refOffsets[r] is 0 when the saved ref is unusable (posValid false).
-	var refOffsets [spec.TOTAL_REFS_PER_FRAME]int32
 	for r := spec.LAST_FRAME; r <= spec.ALTREF_FRAME; r++ {
 		o := d.getRelativeDist(fh.OrderHints[src], rs.savedOrderHints[r])
 		if o > 0 && o <= spec.MAX_FRAME_DISTANCE {
-			refOffsets[r] = int32(o)
+			j.refOffsets[r] = int32(o)
 		}
 	}
-	var curDm [spec.MAX_FRAME_DISTANCE + 1]int
 	num := refToCur * dstSign
-	for o := range curDm {
-		curDm[o] = num * int(spec.Div_Mult[o])
+	for o := range j.curDm {
+		j.curDm[o] = num * int(spec.Div_Mult[o])
 	}
-	cells := d.mf.cells
-	// Projections never leave their 8-row group (MAX_OFFSET_HEIGHT == 0),
-	// so groups are independent and run concurrently; the order within a
-	// group is unchanged.
-	groups := (h8 + 7) >> 3
-	nw := max(1, min(d.innerThreads(), groups/2))
-	project := func(y0, y1 int) {
-		for y8 := y0; y8 < y1; y8++ {
-			refs := smi.MfRefFrames[y8*w8 : (y8+1)*w8]
-			mvs := smi.MfMvs[y8*w8 : (y8+1)*w8]
-			for x8 := 0; x8 < w8; x8++ {
-				col := x8
-				srcRef := refs[col]
-				if srcRef <= spec.INTRA_FRAME {
-					continue
+	d.mfPlan.jobs = append(d.mfPlan.jobs, j)
+	return true
+}
+
+// mfEnsureRows makes sure the motion field covering MI rows [r0, r1) is
+// computed, projecting missing bands after the matching rows of every
+// source are final.
+func (d *Decoder) mfEnsureRows(r0, r1 int) error {
+	pl := &d.mfPlan
+	if !d.fh.UseRefFrameMvs || r0 >= r1 {
+		return nil
+	}
+	h8 := d.mf.H8
+	for b := r0 >> 4; b <= (r1-1)>>4 && b < len(pl.done); b++ {
+		pl.mu[b].Lock()
+		if pl.done[b] {
+			pl.mu[b].Unlock()
+			continue
+		}
+		y0, y1 := 8*b, min(h8, 8*b+8)
+		for i := range pl.jobs {
+			j := &pl.jobs[i]
+			if j.task != nil {
+				j.task.waitMf(y1)
+				if j.task.err != nil {
+					pl.mu[b].Unlock()
+					return j.task.err
 				}
-				refOffset := refOffsets[srcRef]
-				if refOffset == 0 {
-					continue
-				}
-				mv := mvs[col]
-				projMv := projectMv(mv, curDm[refOffset])
-				posY8, posX8, ok := getBlockPosition(x8, y8, dstSign, projMv, h8, w8)
-				if !ok {
-					continue
-				}
-				cells[posY8*w8+posX8] = mfCell{mv: mv, off: refOffset}
+			}
+			if !j.skip {
+				d.mfProjectRows(j, y0, y1)
 			}
 		}
+		pl.done[b] = true
+		pl.mu[b].Unlock()
 	}
-	if nw == 1 {
-		project(0, h8)
-		return true
+	return nil
+}
+
+func (d *Decoder) mfProjectRows(j *mfJob, y0, y1 int) {
+	w8, h8 := d.mf.W8, d.mf.H8
+	cells := d.mf.cells
+	smi := j.smi
+	for y8 := y0; y8 < y1; y8++ {
+		refs := smi.MfRefFrames[y8*w8 : (y8+1)*w8]
+		mvs := smi.MfMvs[y8*w8 : (y8+1)*w8]
+		for x8 := 0; x8 < w8; x8++ {
+			srcRef := refs[x8]
+			if srcRef <= spec.INTRA_FRAME {
+				continue
+			}
+			refOffset := j.refOffsets[srcRef]
+			if refOffset == 0 {
+				continue
+			}
+			mv := mvs[x8]
+			projMv := projectMv(mv, j.curDm[refOffset])
+			posY8, posX8, ok := getBlockPosition(x8, y8, j.dstSign, projMv, h8, w8)
+			if !ok {
+				continue
+			}
+			cells[posY8*w8+posX8] = mfCell{mv: mv, off: refOffset}
+		}
 	}
-	var wg sync.WaitGroup
-	for k := 1; k < nw; k++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			project(min(h8, 8*(k*groups/nw)), min(h8, 8*((k+1)*groups/nw)))
-		}()
-	}
-	project(0, min(h8, 8*(groups/nw)))
-	wg.Wait()
-	return true
 }
 
 // getMvProjection implements 7.9.3.

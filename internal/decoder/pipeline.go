@@ -126,6 +126,8 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 		d.prepareTileState(d.rtiles[i])
 	}
 	task.frame = final
+	d.beginSavedMI()
+	task.publishEarly()
 
 	// Parse pass: one goroutine per tile column. parsed[tc] counts MI rows of
 	// the frame whose superblocks in column tc have been parsed.
@@ -164,6 +166,10 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 				d.beginTile(t, j.data, j.tileNum, j.tileRow, j.tileCol)
 				rowStart, rowEnd := fh.MiRowStarts[tr], fh.MiRowStarts[tr+1]
 				for r := rowStart; r < rowEnd; r += sb4 {
+					if err := d.mfEnsureRows(r, min(r+sb4, rowEnd)); err != nil {
+						fail(err)
+						return
+					}
 					if err := t.decodeSBRow(r); err != nil {
 						fail(err)
 						return
@@ -171,6 +177,13 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 					pmu.Lock()
 					parsed[tc] = min(r+sb4, rowEnd)
 					pub[j.tileNum] = *rec
+					// Publish the saved motion field rows whose MI rows
+					// every tile column has parsed.
+					m := parsed[0]
+					for _, v := range parsed[1:] {
+						m = min(m, v)
+					}
+					d.saveMfRows(d.savedMfRows, min(m>>1, fh.MiRows>>1))
 					pcond.Broadcast()
 					pmu.Unlock()
 				}
