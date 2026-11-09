@@ -206,49 +206,11 @@ func (t *tileState) paletteColorCdf(plane, n, ctx int) []uint16 {
 func (t *tileState) readColorMap(cm *[64 * 64]uint8, plane, n, blockW, blockH, onW, onH int) {
 	const st = 64
 	cm[0] = uint8(t.ns(n))
-	var scores [spec.PALETTE_COLORS]int
 	var order [spec.PALETTE_COLORS]uint8
 	for i := 1; i < onH+onW-1; i++ {
 		for j := min(i, onW-1); j >= max(0, i-onH+1); j-- {
 			r, c := i-j, j
-			for k := 0; k < spec.PALETTE_COLORS; k++ {
-				scores[k] = 0
-				order[k] = uint8(k)
-			}
-			if c > 0 {
-				scores[cm[r*st+c-1]] += 2
-			}
-			if r > 0 && c > 0 {
-				scores[cm[(r-1)*st+c-1]]++
-			}
-			if r > 0 {
-				scores[cm[(r-1)*st+c]] += 2
-			}
-			for k := 0; k < spec.PALETTE_NUM_NEIGHBORS; k++ {
-				maxScore := scores[k]
-				maxIdx := k
-				for l := k + 1; l < n; l++ {
-					if scores[l] > maxScore {
-						maxScore = scores[l]
-						maxIdx = l
-					}
-				}
-				if maxIdx != k {
-					maxScore = scores[maxIdx]
-					mco := order[maxIdx]
-					for l := maxIdx; l > k; l-- {
-						scores[l] = scores[l-1]
-						order[l] = order[l-1]
-					}
-					scores[k] = maxScore
-					order[k] = mco
-				}
-			}
-			hash := 0
-			for k := 0; k < spec.PALETTE_NUM_NEIGHBORS; k++ {
-				hash += scores[k] * int(spec.Palette_Color_Hash_Multipliers[k])
-			}
-			ctx := int(spec.Palette_Color_Context[hash])
+			ctx := paletteOrder(cm, r, c, n, &order)
 			idx := t.sym(t.paletteColorCdf(plane, n, ctx))
 			cm[r*st+c] = order[idx]
 		}
@@ -289,4 +251,53 @@ func (t *tileState) paletteTokens() {
 		}
 		t.readColorMap(&t.pal.colorMapUV, 1, b.paletteSizeUV, bw, bh, onW, onH)
 	}
+}
+
+// paletteOrder implements the color order and context of 7.11.4 /
+// get_palette_color_context for color map position (r, c) (r+c > 0): the
+// left and above neighbours weigh 2 and the above-left one 1; colors are
+// ordered by descending score, ties and the remaining colors by index.
+func paletteOrder(cm *[64 * 64]uint8, r, c, n int, order *[spec.PALETTE_COLORS]uint8) int {
+	const st = 64
+	var nb [3]uint8 // neighbour colors in score order
+	var sc [3]int
+	m := 0
+	switch {
+	case r == 0:
+		nb[0], sc[0], m = cm[c-1], 2, 1
+	case c == 0:
+		nb[0], sc[0], m = cm[(r-1)*st], 2, 1
+	default:
+		l, a, al := cm[r*st+c-1], cm[(r-1)*st+c], cm[(r-1)*st+c-1]
+		switch {
+		case l == a && a == al:
+			nb[0], sc[0], m = l, 5, 1
+		case l == a:
+			nb[0], sc[0], nb[1], sc[1], m = l, 4, al, 1, 2
+		case l == al:
+			nb[0], sc[0], nb[1], sc[1], m = l, 3, a, 2, 2
+		case a == al:
+			nb[0], sc[0], nb[1], sc[1], m = a, 3, l, 2, 2
+		default:
+			lo, hi := min(l, a), max(l, a)
+			nb[0], sc[0], nb[1], sc[1], nb[2], sc[2], m = lo, 2, hi, 2, al, 1, 3
+		}
+	}
+	// Neighbour colors first, then the others in increasing order.
+	var used uint8
+	for k := range m {
+		order[k] = nb[k]
+		used |= 1 << nb[k]
+	}
+	k := m
+	for col := range n {
+		if used&(1<<col) == 0 {
+			order[k] = uint8(col)
+			k++
+		}
+	}
+	hash := sc[0]*int(spec.Palette_Color_Hash_Multipliers[0]) +
+		sc[1]*int(spec.Palette_Color_Hash_Multipliers[1]) +
+		sc[2]*int(spec.Palette_Color_Hash_Multipliers[2])
+	return int(spec.Palette_Color_Context[hash])
 }

@@ -364,4 +364,38 @@ func init() {
 	c[spec.TX_16X16] = u8to16(spec.Mcol_Scan_16x16[:])
 	c[spec.TX_4X16] = u8to16(spec.Mcol_Scan_4x16[:])
 	c[spec.TX_16X4] = u8to16(spec.Mcol_Scan_16x4[:])
+	buildScanCtx() // needs coefCtxTabs (coeffs.go init runs first)
+}
+
+// scanCtx[txSz][txClass][ci] packs, for scan position ci of the scan used
+// with that class, the padded level-grid offset of the coefficient (low 16
+// bits), its coeff_base context offset (bits 16-23) and its coeff_br
+// context offset (bits 24-31).
+var scanCtx [spec.TX_SIZES_ALL][3][]uint32
+
+func buildScanCtx() {
+	rep := [3]int{spec.DCT_DCT, spec.H_DCT, spec.V_DCT}
+	for txSz := range spec.TX_SIZES_ALL {
+		adj := int(spec.Adjusted_Tx_Size[txSz])
+		bwl := uint(spec.Tx_Width_Log2[adj])
+		w := 1 << bwl
+		lst := w + 4
+		for class := range 3 {
+			if getTxClass(rep[class]) != class {
+				panic("scanCtx: class mapping")
+			}
+			tab := &coefCtxTabs[txSz][class]
+			if tab.base == nil {
+				panic("scanCtx: coefCtxTabs not initialized")
+			}
+			scan := scanFor(txSz, rep[class])
+			e := make([]uint32, len(scan))
+			for ci, p := range scan {
+				pos := int(p)
+				off := (pos>>bwl)*lst + pos&(w-1)
+				e[ci] = uint32(off) | uint32(tab.base[pos])<<16 | uint32(tab.br[pos])<<24
+			}
+			scanCtx[txSz][class] = e
+		}
+	}
 }

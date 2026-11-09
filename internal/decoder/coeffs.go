@@ -194,8 +194,8 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 			o0, o1, o2, o3, o4 = 1, lst, 2*lst, 3*lst, 4*lst
 		}
 		// readBr adds coeff_br increments to level (> NUM_BASE_LEVELS).
-		readBr := func(level, hiMag, pos int) int {
-			cdf := &brCdf[min((hiMag+1)>>1, 6)+int(brOff[pos])]
+		readBr := func(level, hiMag, brO int) int {
+			cdf := &brCdf[min((hiMag+1)>>1, 6)+brO]
 			for idx := 0; idx < spec.COEFF_BASE_RANGE/(spec.BR_CDF_SIZE-1); idx++ {
 				br := t.sd.Symbol4(cdf)
 				level += br
@@ -235,7 +235,7 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 			pos := int(scan[ci])
 			lp := levelAt(pos)
 			if level > spec.NUM_BASE_LEVELS {
-				level = readBr(level, int(lp[o0]+lp[o1]+lp[o2])&63, pos)
+				level = readBr(level, int(lp[o0]+lp[o1]+lp[o2])&63, int(brOff[pos]))
 			}
 			store(lp, level, ci)
 		}
@@ -245,16 +245,19 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 		// call that decodes through t.sd.
 		dif, rng, cnt := t.sd.State()
 		adapt := t.sd.AllowCDFUpdate
+		sctx := scanCtx[txSz][txClass][:eob]
+		gridSpan := 4*lst + 5
 		for ci := eob - 2; ci > 0; ci-- {
-			pos := int(scan[ci])
-			lp := levelAt(pos)
+			e := sctx[ci]
+			go0 := int(e & 0xffff)
+			lp := levels[go0 : go0+gridSpan]
 			hi := int(lp[o0]) + int(lp[o1]) + int(lp[o2])
 			mag := hi + int(lp[o3]) + int(lp[o4])
 			lo := 4
 			if mag <= 512 {
 				lo = (mag + 64) >> 7
 			}
-			cdf := &baseCdf[lo+int(baseOff[pos])]
+			cdf := &baseCdf[lo+int((e>>16)&0xff)]
 			// --- 4-symbol decode (see entropy.Decoder.Symbol4) ---
 			c := uint32(dif >> 48)
 			r := rng >> 8
@@ -311,7 +314,7 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 			}
 			if level > spec.NUM_BASE_LEVELS {
 				t.sd.SetState(dif, rng, cnt)
-				level = readBr(level, hi&63, pos)
+				level = readBr(level, hi&63, int(e>>24))
 				dif, rng, cnt = t.sd.State()
 			}
 			store(lp, level, ci)
@@ -332,7 +335,7 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 			}
 			level := t.sd.Symbol4(&baseCdf[cctx])
 			if level > spec.NUM_BASE_LEVELS {
-				level = readBr(level, hi&63, 0)
+				level = readBr(level, hi&63, int(brOff[0]))
 			}
 			if level != 0 {
 				store(lp, level, 0)
@@ -340,14 +343,16 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 		}
 
 		// signs, golomb, dequant
-		tw := min(32, w)
-		dqDenom := 1
+		// dqShift: the spec's division by dqDenom (1, 2 or 4) of a
+		// non-negative value.
+		dqShift := uint(0)
 		switch txSz {
 		case spec.TX_32X32, spec.TX_16X32, spec.TX_32X16, spec.TX_16X64, spec.TX_64X16:
-			dqDenom = 2
+			dqShift = 1
 		case spec.TX_64X64, spec.TX_32X64, spec.TX_64X32:
-			dqDenom = 4
+			dqShift = 2
 		}
+
 		dcQ := t.getDcQuant(plane)
 		acQ := t.getAcQuant(plane)
 		useQm := false
@@ -396,7 +401,24 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 				}
 				sign = t.sym(c.DcSign[ptype][sctx][:])
 			} else {
-				sign = t.sd.BoolEqui()
+				// BoolEqui inlined on a local copy of the decoder window.
+				dif, rng, cnt := t.sd.State()
+				v := ((rng >> 8) << 7) + 4
+				vw := uint64(v) << 48
+				sign = 1
+				if dif >= vw {
+					sign = 0
+					dif -= vw
+					v = rng - v
+				}
+				sh := uint(bits.LeadingZeros32(v)-16) & 15
+				old := cnt
+				cnt -= int(sh)
+				dif <<= sh
+				if uint(old) < sh {
+					dif, cnt = t.sd.Refill(dif, cnt)
+				}
+				t.sd.SetState(dif, v<<sh, cnt)
 			}
 			if lv > spec.NUM_BASE_LEVELS+spec.COEFF_BASE_RANGE {
 				length := 0
@@ -432,8 +454,7 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 			if useQm {
 				q = round2(q*int(qm[pos]), 5)
 			}
-			dq := int64(lv) * int64(q)
-			dq = (dq & 0xFFFFFF) / int64(dqDenom)
+			dq := (int64(lv) * int64(q) & 0xFFFFFF) >> dqShift
 			if sign != 0 {
 				dq = -dq
 			}
@@ -442,7 +463,6 @@ func (t *tileState) coeffs(plane, startX, startY, txSz int) (int, int) {
 			} else {
 				t.dequant[pos] = int32(clip3(minV, maxV, int(dq)))
 			}
-			_ = tw
 		}
 		culLevel = min(63, culLevel)
 		// clear quant scratch for the positions used
