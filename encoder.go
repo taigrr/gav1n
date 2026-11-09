@@ -33,6 +33,19 @@ const (
 	TuneSSIM
 )
 
+// Usage selects the encoder's search strategy.
+type Usage int
+
+// Usage modes.
+const (
+	// UsageGoodQuality runs the rate-distortion search at Speed 1..10.
+	UsageGoodQuality Usage = iota
+	// UsageRealtime codes low delay without look-ahead using variance
+	// based partitioning and model-RD mode decision, like aomenc --rt;
+	// Speed is 5..10 (0 = 7).
+	UsageRealtime
+)
+
 // AQMode selects adaptive quantization.
 type AQMode int
 
@@ -52,8 +65,10 @@ type EncoderOptions struct {
 	BitDepth int
 	Format   ChromaFormat
 	// Speed trades quality for speed, 1 (slowest) .. 10 (fastest);
-	// 0 selects the default (6).
+	// 0 selects the default (6, or 7 for UsageRealtime).
 	Speed int
+	// Usage selects good-quality (default) or real-time encoding.
+	Usage Usage
 	// RateControl selects the rate control mode.
 	RateControl RateControl
 	// Quality is the quantizer for CQP/CRF, 0..63 as in aomenc --cq-level
@@ -209,10 +224,16 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if o.BitDepth == 0 {
 		o.BitDepth = 8
 	}
+	if o.Usage != UsageGoodQuality && o.Usage != UsageRealtime {
+		return nil, fmt.Errorf("%w: usage %d", encoder.ErrConfig, o.Usage)
+	}
 	if o.Speed == 0 {
 		o.Speed = 6
+		if o.Usage == UsageRealtime {
+			o.Speed = 7
+		}
 	}
-	if o.Speed < 0 || o.Speed > 10 {
+	if o.Speed < 0 || o.Speed > 10 || (o.Usage == UsageRealtime && o.Speed < 5) {
 		return nil, fmt.Errorf("%w: speed %d", encoder.ErrConfig, o.Speed)
 	}
 	if o.Quality == 0 && !o.Lossless {
@@ -269,13 +290,17 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if gop <= 0 {
 		gop = 16
 	}
-	if o.LowDelay {
+	if o.LowDelay || o.Usage == UsageRealtime {
 		gop = 1
+	}
+	speed, rtSpeed := o.Speed, 0
+	if o.Usage == UsageRealtime {
+		speed, rtSpeed = 10, o.Speed
 	}
 	cfg := encoder.Config{
 		Width: o.Width, Height: o.Height, BitDepth: o.BitDepth,
 		SubX: subX, SubY: subY, Mono: o.Format == Chroma400,
-		Speed: o.Speed, QIndex: qidx, KeyInt: o.KeyframeInterval,
+		Speed: speed, RTSpeed: rtSpeed, QIndex: qidx, KeyInt: o.KeyframeInterval,
 		RateControl: rc, BitrateKbps: o.BitrateKbps,
 		FPSNum: o.FrameRateNum, FPSDen: o.FrameRateDen,
 		Threads: o.Threads, TileColsLog2: o.TileColsLog2, TileRowsLog2: o.TileRowsLog2,

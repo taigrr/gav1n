@@ -20,6 +20,9 @@ type Config struct {
 	SubX, SubY    int
 	Mono          bool
 	Speed         int
+	// RTSpeed > 0 selects the real-time (non-RD) preset 5..10 instead of
+	// the good-quality preset of Speed.
+	RTSpeed int
 	// QIndex is the base quantizer index (0..255) used for constant-q.
 	QIndex                     int
 	KeyInt                     int
@@ -216,7 +219,7 @@ func New(cfg Config) (*Encoder, error) {
 	s.restoration = true
 	s.orderHint = true
 	s.refFrameMvs = true
-	sp := speedPreset(cfg.Speed)
+	sp := presetFor(&cfg)
 	applySpeedOverrides(sp, CLISpeedOverrides)
 	applySpeedOverrides(sp, cfg.SpeedOverrides)
 	e.sp = sp
@@ -273,8 +276,8 @@ func newCore[P pixel.Pixel](e *Encoder, cfg *Config) *frameEnc[P] {
 		fe.sbSize4 = 32
 		fe.sbMask = 31
 	}
-	fe.spInter = speedPreset(cfg.Speed)
-	fe.spIntra = speedPreset(cfg.Speed)
+	fe.spInter = presetFor(cfg)
+	fe.spIntra = presetFor(cfg)
 	if cfg.Speed >= 6 {
 		// key frames are rare and expensive in bits: search them harder
 		fe.spIntra.modePrune = max(fe.spIntra.modePrune, 4)

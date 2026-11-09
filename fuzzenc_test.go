@@ -85,6 +85,9 @@ func fuzzOptions(r *fuzzReader) gav1n.EncoderOptions {
 	if r.n(8) == 0 {
 		o.Level = r.n(32)
 	}
+	if r.n(3) == 0 {
+		o.Usage = gav1n.Usage(r.n(3))
+	}
 	return o
 }
 

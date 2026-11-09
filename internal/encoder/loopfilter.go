@@ -169,6 +169,10 @@ func (fe *frameEnc[P]) pickLoopFilter() {
 	if fe.lossless || fe.sp.noLoopFilter || fp.allowIntrabc {
 		return
 	}
+	if fe.sp.lfFromQ {
+		fe.pickLoopFilterFromQ()
+		return
+	}
 	fe.buildLfTx()
 	var bufMu sync.Mutex
 	var bufs [3][][]P

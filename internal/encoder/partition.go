@@ -15,6 +15,9 @@ func (fe *frameEnc[P]) searchPartition(r, c, bsize, depth int) int64 {
 	if bsize < spec.BLOCK_8X8 {
 		return fe.searchBlockSeg(r, c, bsize, depth+1)
 	}
+	if fe.sp.varPart && !fe.fp.frameIsIntra && bsize == fe.sbSize {
+		return fe.nonrdPartition(r, c, bsize, depth)
+	}
 	num4x4 := int(spec.Num_4x4_Blocks_Wide[bsize])
 	half := num4x4 >> 1
 	hasRows := r+half < fe.miRows

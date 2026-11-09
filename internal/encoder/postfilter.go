@@ -18,6 +18,10 @@ func (fe *frameEnc[P]) pickCdef() {
 		in.rec[p], in.recStride[p] = fe.rec[p].pix, fe.rec[p].stride
 		in.src[p], in.srcStride[p] = fe.src[p].pix, fe.src[p].stride
 	}
+	if fe.sp.cdefFromQ {
+		fe.pickCdefFromQ(in)
+		return
+	}
 	res := cdefSearch(in, fe.lambda, fe.sp.cdefSpeed)
 	fp.cdefDamping = res.damping
 	fp.cdefBits = res.bits

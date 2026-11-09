@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"sync"
+
+	"github.com/taigrr/gav1n/internal/dsp/encdsp"
 )
 
 // fpStats are per-frame first-pass statistics (libaom firstpass.c
@@ -145,10 +147,14 @@ func firstPass(cur, prev, prev2 *Picture, w, h, bd, threads int) fpStats {
 
 func fpSSE(c, r fpPlane, x0, y0, bw, bh, dx, dy int, limit int64) int64 {
 	var s int64
-	for y := 0; y < bh; y++ {
-		for x := 0; x < bw; x++ {
-			d := int64(c.at(x0+x, y0+y) - r.at(x0+x+dx, y0+y+dy))
-			s += d * d
+	for y := 0; y < bh; y += 4 {
+		n := min(4, bh-y)
+		co := (y0+y)*c.stride + x0
+		ro := (y0+y+dy)*r.stride + x0 + dx
+		if c.p8 != nil {
+			s += encdsp.SSE(c.p8[co:], c.stride, r.p8[ro:], r.stride, bw, n)
+		} else {
+			s += encdsp.SSE(c.p16[co:], c.stride, r.p16[ro:], r.stride, bw, n)
 		}
 		if s > limit {
 			return s

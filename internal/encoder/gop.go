@@ -1046,7 +1046,7 @@ func (e *Encoder) auxWorkers(stage int) int {
 // planSpeed is the inter-frame speed config seen by frame planning.
 func (e *Encoder) planSpeed() *speedCfg {
 	if e.spPlan == nil {
-		e.spPlan = speedPreset(e.cfg.Speed)
+		e.spPlan = presetFor(&e.cfg)
 	}
 	return e.spPlan
 }

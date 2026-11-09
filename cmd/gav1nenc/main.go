@@ -36,7 +36,8 @@ func main() {
 	log.SetFlags(0)
 	in := flag.String("i", "", "input .y4m file")
 	out := flag.String("o", "", "output .ivf file")
-	speed := flag.Int("speed", 6, "speed preset 0..10")
+	speed := flag.Int("speed", 6, "speed preset 0..10 (5..10 with --rt)")
+	rt := flag.Bool("rt", false, "real-time usage: low delay, non-RD mode decision (like aomenc --rt)")
 	cq := flag.Int("cq-level", 32, "quantizer 0..63 for q/cq modes")
 	crf := flag.Int("crf", -1, "alias for --cq-level with --end-usage=cq")
 	endUsage := flag.String("end-usage", "q", "rate control: q, cq, vbr, cbr")
@@ -117,7 +118,7 @@ func main() {
 	}
 
 	opts := gav1n.EncoderOptions{
-		Speed: *speed, Quality: *cq, Lossless: *lossless,
+		Speed: *speed, Usage: usage(*rt), Quality: *cq, Lossless: *lossless,
 		BitrateKbps: *bitrate, KeyframeInterval: *kf, Threads: *threads,
 		GopSize: *gopSize, LowDelay: *lag == 0 || *gopSize == 1,
 		DenoiseLevel: *denoise, FilmGrain: *grain, FilmGrainTable: *grainTable,
@@ -460,4 +461,11 @@ func toDB(mse, maxVal float64) float64 {
 		return 100
 	}
 	return 10 * math.Log10(maxVal*maxVal/mse)
+}
+
+func usage(rt bool) gav1n.Usage {
+	if rt {
+		return gav1n.UsageRealtime
+	}
+	return gav1n.UsageGoodQuality
 }

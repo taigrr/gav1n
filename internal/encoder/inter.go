@@ -188,14 +188,59 @@ func (fe *frameEnc[P]) buildMvCosts() {
 			fe.mvCost[comp] = make([]int32, 2*mvCostMax+1)
 		}
 		t := fe.mvCost[comp]
+		c := &fe.cdf
+		hp, forceInt := fe.fp.highPrecMv, fe.fp.forceIntMv
+		var signC [2]int32
+		var classC [spec.MV_CLASSES]int32
+		var c0C, c0HpC, hpC [2]int32
+		var c0FrC [2][4]int32
+		var frC [4]int32
+		var bitC [spec.MV_CLASSES][2]int32
+		for i := range 2 {
+			signC[i] = int32(symCost(c.MvSign[0][comp][:], i, 2))
+			c0C[i] = int32(symCost(c.MvClass0Bit[0][comp][:], i, 2))
+			c0HpC[i] = int32(symCost(c.MvClass0Hp[0][comp][:], i, 2))
+			hpC[i] = int32(symCost(c.MvHp[0][comp][:], i, 2))
+			for f := range 4 {
+				c0FrC[i][f] = int32(symCost(c.MvClass0Fr[0][comp][i][:], f, 4))
+			}
+			for b := range len(c.MvBit[0][comp]) {
+				bitC[b][i] = int32(symCost(c.MvBit[0][comp][b][:], i, 2))
+			}
+		}
+		for f := range 4 {
+			frC[f] = int32(symCost(c.MvFr[0][comp][:], f, 4))
+		}
+		for k := range spec.MV_CLASSES {
+			classC[k] = int32(symCost(c.MvClass[0][comp][:], k, spec.MV_CLASSES))
+		}
 		for v := -mvCostMax; v <= mvCostMax; v++ {
 			if v == 0 {
 				t[mvCostMax] = 0
 				continue
 			}
-			s := fe.countSink()
-			writeMvComponent(&s, &fe.cdf, v, comp, fe.fp.highPrecMv, fe.fp.forceIntMv, 0)
-			t[v+mvCostMax] = int32(s.cost)
+			sign, class, c0, d, fr, h := mvComponentParts(v)
+			cost := signC[sign] + classC[class]
+			if class == spec.MV_CLASS_0 {
+				cost += c0C[c0]
+				if !forceInt {
+					cost += c0FrC[c0][fr]
+				}
+				if hp {
+					cost += c0HpC[h]
+				}
+			} else {
+				for i := 0; i < class; i++ {
+					cost += bitC[i][(d>>uint(i))&1]
+				}
+				if !forceInt {
+					cost += frC[fr]
+				}
+				if hp {
+					cost += hpC[h]
+				}
+			}
+			t[v+mvCostMax] = cost
 		}
 	}
 	for j := 0; j < 4; j++ {
