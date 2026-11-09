@@ -112,6 +112,7 @@ type Decoder struct {
 
 	// mf holds MotionFieldMvs for the current frame (owned by mvpred.go).
 	mf     motionField
+	pp     pipelinePrep
 	mfPlan mfPlan
 	mfLazy bool // motion field bands are projected during parse
 	// saved motion field rows of the frame in progress (7.19)

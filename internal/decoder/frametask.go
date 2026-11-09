@@ -23,13 +23,18 @@ type frameTask struct {
 	// do not need this frame's CDFs or segment ids can start then.
 	early     chan struct{}
 	earlyOnce sync.Once
-	mfRows    atomic.Int32
-	frame     *Frame
-	cdf       *CDFContext
-	mi        *FrameMI
-	saved     *savedState
-	err       error
-	refs      atomic.Int32
+	// cdfReady is closed once cdf (the frame's final CDFs) is set. With
+	// frame-end CDF update that is when the context_update_tile_id tile is
+	// parsed, possibly well before the whole frame.
+	cdfReady chan struct{}
+	cdfOnce  sync.Once
+	mfRows   atomic.Int32
+	frame    *Frame
+	cdf      *CDFContext
+	mi       *FrameMI
+	saved    *savedState
+	err      error
+	refs     atomic.Int32
 
 	// rows is the number of luma rows of frame that are final.
 	rows   atomic.Int32
@@ -39,7 +44,7 @@ type frameTask struct {
 }
 
 func newTask() *frameTask {
-	t := &frameTask{done: make(chan struct{}), miDone: make(chan struct{}), early: make(chan struct{})}
+	t := &frameTask{done: make(chan struct{}), miDone: make(chan struct{}), early: make(chan struct{}), cdfReady: make(chan struct{})}
 	t.cond = sync.NewCond(&t.mu)
 	t.refs.Store(1)
 	return t
@@ -72,9 +77,13 @@ func (t *frameTask) waitMf(n int) {
 	t.mu.Unlock()
 }
 
+// publishCdf marks cdf as final.
+func (t *frameTask) publishCdf() { t.cdfOnce.Do(func() { close(t.cdfReady) }) }
+
 func (t *frameTask) publishMI() {
 	t.publishMf(math.MaxInt32)
 	t.publishEarly()
+	t.publishCdf()
 	t.miOnce.Do(func() { tlEvent(t.num, "mi", 0); close(t.miDone) })
 }
 
@@ -277,9 +286,13 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 			return nil
 		}
 		t0 := tlStart()
-		if full {
+		switch {
+		case full && fh.SegmentationEnabled:
+			// load_previous_segment_ids reads the final segment map.
 			<-t.miDone
-		} else {
+		case full:
+			<-t.cdfReady
+		default:
 			<-t.early
 		}
 		tlSince(w.task.num, "waitslot-"+strconv.Itoa(t.num), t0)
@@ -303,8 +316,13 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 		task.err = err
 		return
 	}
+	pipelined := w.canPipeline()
+	if pipelined {
+		w.preparePipeline()
+	}
 	fail := func(err error) {
 		task.err = err
+		w.pp.ready = false
 		if w.cur != nil {
 			w.cur.Unref()
 			w.cur = nil
@@ -339,14 +357,14 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 		w.cdf.InitCoeff(fh.BaseQIdx)
 	}
 	tlEvent(task.num, "refsok", 0)
-	w.mfLazy = w.canPipeline()
+	w.mfLazy = pipelined
 	if err := w.startFrame(); err != nil {
 		task.err = err
 		return
 	}
 	tlEvent(task.num, "sf", 0)
 	decode := w.decodeFrameTiles
-	if w.canPipeline() {
+	if pipelined {
 		decode = w.decodeFramePipelined
 	}
 	if err := decode(jobs); err != nil {

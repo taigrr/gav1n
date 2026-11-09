@@ -17,6 +17,40 @@ func (d *Decoder) canPipeline() bool {
 // running deblocking, CDEF and loop restoration as soon as their inputs are
 // complete and publishing finished rows so that frames referencing this one
 // can start before it is fully decoded.
+// pipelinePrep holds the output frames of a pipelined frame decode.
+type pipelinePrep struct {
+	ready                 bool
+	cdefActive            bool
+	cdefOut, lrOut, final *Frame
+}
+
+// preparePipeline allocates the post-filter output frames and the saved
+// motion field and publishes them (task.early). All of it depends only on
+// the frame header, so runFrame calls it before waiting for the references:
+// frames that use this one as a non-primary reference can then start
+// parsing as soon as their own primary reference allows.
+func (d *Decoder) preparePipeline() {
+	fh := &d.fh
+	pp := &d.pp
+	pp.cdefActive = d.cdefBegin(false)
+	pp.cdefOut = d.cur
+	if pp.cdefActive {
+		pp.cdefOut = d.cdef.dst
+	}
+	pp.lrOut = nil
+	if fh.UsesLr {
+		pp.lrOut = d.allocLike(pp.cdefOut, fh.UpscaledWidth, fh.FrameHeight)
+	}
+	pp.final = pp.cdefOut
+	if pp.lrOut != nil {
+		pp.final = pp.lrOut
+	}
+	pp.ready = true
+	d.task.frame = pp.final
+	d.beginSavedMI()
+	d.task.publishEarly()
+}
+
 func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 	fh := &d.fh
 	seq := d.seq
@@ -34,19 +68,11 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 	}
 
 	doLF := fh.LoopFilterLevel[0] != 0 || fh.LoopFilterLevel[1] != 0
-	cdefActive := d.cdefBegin(false)
-	cdefOut := d.cur
-	if cdefActive {
-		cdefOut = d.cdef.dst
+	if !d.pp.ready {
+		d.preparePipeline()
 	}
-	var lrOut *Frame
-	if fh.UsesLr {
-		lrOut = d.allocLike(cdefOut, fh.UpscaledWidth, fh.FrameHeight)
-	}
-	final := cdefOut
-	if lrOut != nil {
-		final = lrOut
-	}
+	d.pp.ready = false
+	cdefActive, cdefOut, lrOut, final := d.pp.cdefActive, d.pp.cdefOut, d.pp.lrOut, d.pp.final
 
 	units := (fh.MiRows + 15) >> 4
 	stripes := (fh.FrameHeight + 8 + 63) / 64
@@ -125,9 +151,10 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 		d.prepareTileState(d.tiles[i])
 		d.prepareTileState(d.rtiles[i])
 	}
-	task.frame = final
-	d.beginSavedMI()
-	task.publishEarly()
+	if fh.DisableFrameEndUpdateCdf {
+		// The saved CDFs are the ones the frame started from.
+		d.publishFrameCdf(d.cdf)
+	}
 
 	// Parse pass: one goroutine per tile column. parsed[tc] counts MI rows of
 	// the frame whose superblocks in column tc have been parsed.
@@ -188,6 +215,9 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 					pmu.Unlock()
 				}
 				d.endTile(t)
+				if !fh.DisableFrameEndUpdateCdf && j.tileNum == fh.ContextUpdateTileID {
+					d.publishFrameCdf(t.cdf)
+				}
 			}
 			t.rec = nil
 		}(tc)

@@ -86,8 +86,19 @@ func (d *Decoder) finishMI() {
 		saved.SegmentIDs = append(saved.SegmentIDs, mi.SegmentIDs[:fh.MiRows*mi.Stride]...)
 	}
 	d.saveMfRows(d.savedMfRows, fh.MiRows>>1)
-	ss.cdf = *d.cdf
+	if d.task.cdf == nil {
+		ss.cdf = *d.cdf
+		d.task.cdf = &ss.cdf
+	}
+}
+
+// publishFrameCdf publishes c as the frame's final CDFs (saved for frames
+// using this one as primary_ref_frame) before the frame is fully parsed.
+func (d *Decoder) publishFrameCdf(c *CDFContext) {
+	ss := d.task.saved
+	ss.cdf = *c
 	d.task.cdf = &ss.cdf
+	d.task.publishCdf()
 }
 
 // beginSavedMI allocates the saved motion field (7.19) of the frame and
