@@ -720,6 +720,9 @@ func (e *Encoder) planFrame(pic *Picture, pts int64, d int, key, show bool, laye
 		fp.errorRes = false
 		fp.primaryRef = spec.PRIMARY_REF_NONE
 		fp.refreshFlags = 1 << uint(e.pickRefreshSlot(d))
+		if !show {
+			fp.showable = true
+		}
 	} else {
 		fp.frameType = spec.INTER_FRAME
 		fp.errorRes = false

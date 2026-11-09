@@ -67,6 +67,9 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 			if !ref.valid {
 				return invalidf("show_existing_frame of empty slot %d", fh.FrameToShowMapIdx)
 			}
+			if !ref.showable {
+				return invalidf("show_existing_frame of non-showable frame in slot %d", fh.FrameToShowMapIdx)
+			}
 			fh.FrameType = ref.frameType
 			if fh.FrameType == spec.KEY_FRAME {
 				fh.RefreshFrameFlags = allFrames
