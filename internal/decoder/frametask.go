@@ -128,6 +128,7 @@ func (d *Decoder) putWorker(w *Decoder) {
 		w.refs[i] = refSlot{}
 	}
 	w.task = nil
+	w.curAllocated = false
 	d.wmu.Lock()
 	d.free = append(d.free, w)
 	d.wmu.Unlock()
@@ -249,10 +250,24 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 		w.refs[s].frame, w.refs[s].cdf, w.refs[s].mi = t.frame, t.cdf, t.mi
 		return nil
 	}
+	// The frame buffers and per-frame state depend only on the header, so
+	// allocate them before waiting for the references.
+	if err := w.allocCur(); err != nil {
+		task.err = err
+		return
+	}
+	fail := func(err error) {
+		task.err = err
+		if w.cur != nil {
+			w.cur.Unref()
+			w.cur = nil
+		}
+		w.curAllocated = false
+	}
 	if !fh.FrameIsIntra {
 		for _, s := range fh.RefFrameIdx {
 			if err := waitSlot(s); err != nil {
-				task.err = err
+				fail(err)
 				return
 			}
 		}
@@ -260,11 +275,11 @@ func (d *Decoder) runFrame(w *Decoder, task *frameTask, jobs []tileJob) {
 	if fh.PrimaryRefFrame != spec.PRIMARY_REF_NONE {
 		s := fh.RefFrameIdx[fh.PrimaryRefFrame]
 		if err := waitSlot(s); err != nil {
-			task.err = err
+			fail(err)
 			return
 		}
 		if w.refs[s].cdf == nil {
-			task.err = invalidf("primary_ref_frame without saved CDFs")
+			fail(invalidf("primary_ref_frame without saved CDFs"))
 			return
 		}
 		*w.cdf = *w.refs[s].cdf

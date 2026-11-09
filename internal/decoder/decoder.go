@@ -131,10 +131,13 @@ type Decoder struct {
 	pending     []pendingOut
 	tuPTS       int64 // PTS given to frames output by the next Decode
 	inflight    []*frameTask
-	finished    chan struct{} // signalled (best effort) when a frame task completes
-	wmu         sync.Mutex
-	free        []*Decoder
-	err         error
+	// curAllocated reports that runFrame allocated cur ahead of the
+	// reference waits (consumed by startFrame).
+	curAllocated bool
+	finished     chan struct{} // signalled (best effort) when a frame task completes
+	wmu          sync.Mutex
+	free         []*Decoder
+	err          error
 
 	lst     largeScaleState
 	obuRest []byte // data following the OBU being decoded

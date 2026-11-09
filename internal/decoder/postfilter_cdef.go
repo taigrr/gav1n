@@ -53,7 +53,7 @@ type cdefScratch struct {
 // cdefFrame applies the CDEF process (7.15) to the whole frame and returns
 // CdefFrame (d.cur itself when CDEF is a no-op or runs in place).
 func (d *Decoder) cdefFrame() *Frame {
-	if !d.cdefBegin() {
+	if !d.cdefBegin(true) {
 		return d.cur
 	}
 	d.cdefRows(0, (d.fh.MiRows+15)>>4)
@@ -73,7 +73,9 @@ func cdefHasStrength(d *Decoder) bool {
 
 // cdefBegin prepares CDEF for the current frame; it reports false when
 // CDEF leaves every sample unchanged.
-func (d *Decoder) cdefBegin() bool {
+// copyAll copies the whole source frame into a separate destination; the
+// pipelined path copies unit rows itself (copyUnitRows) and passes false.
+func (d *Decoder) cdefBegin(copyAll bool) bool {
 	fh := &d.fh
 	cs := &d.cdef
 	cs.active = false
@@ -87,7 +89,7 @@ func (d *Decoder) cdefBegin() bool {
 		cs.dst = src
 	} else {
 		cs.dst = d.allocFrame(src.Width, src.Height, src.BitDepth, src.SubX, src.SubY, src.NumPlanes)
-		for p := 0; p < src.NumPlanes; p++ {
+		for p := 0; p < src.NumPlanes && copyAll; p++ {
 			if src.BitDepth == 8 {
 				copy(cs.dst.Pix8[p], src.Pix8[p])
 			} else {

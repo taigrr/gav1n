@@ -73,12 +73,15 @@ func countUnitsInFrame(unitSize, frameSize int) int {
 }
 
 // startFrame prepares decoding of a new frame after its header was parsed.
-func (d *Decoder) startFrame() error {
+// allocCur allocates the frame and per-frame state, which depend only on
+// the frame header; runFrame calls it before waiting for the references.
+func (d *Decoder) allocCur() error {
 	fh := &d.fh
 	seq := d.seq
 	if seq.BitDepth != 8 && seq.BitDepth != 10 && seq.BitDepth != 12 {
 		return ErrUnsupported
 	}
+	d.curAllocated = true
 	d.cur = d.allocFrame(fh.UpscaledWidth, fh.FrameHeight, seq.BitDepth, seq.SubsamplingX, seq.SubsamplingY, seq.NumPlanes)
 	d.cur.MI.alloc(fh.MiRows, fh.MiCols)
 	d.cur.RenderW, d.cur.RenderH = fh.RenderWidth, fh.RenderHeight
@@ -86,6 +89,17 @@ func (d *Decoder) startFrame() error {
 	d.cur.ShowableFrame = fh.ShowableFrame
 	d.cur.FilmGrain = fh.FilmGrain
 	d.allocFrameState()
+	return nil
+}
+
+func (d *Decoder) startFrame() error {
+	fh := &d.fh
+	if !d.curAllocated {
+		if err := d.allocCur(); err != nil {
+			return err
+		}
+	}
+	d.curAllocated = false
 	// load_previous_segment_ids
 	fs := &d.fs
 	fs.prevSegmentIDs = resize(fs.prevSegmentIDs, fh.MiRows*fh.MiCols)

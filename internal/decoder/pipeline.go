@@ -34,7 +34,7 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 	}
 
 	doLF := fh.LoopFilterLevel[0] != 0 || fh.LoopFilterLevel[1] != 0
-	cdefActive := d.cdefBegin()
+	cdefActive := d.cdefBegin(false)
 	cdefOut := d.cur
 	if cdefActive {
 		cdefOut = d.cdef.dst
