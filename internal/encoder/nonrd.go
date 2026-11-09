@@ -130,6 +130,7 @@ func (fe *frameEnc[P]) nonrdNode(r, c, bsize, depth int, leaves []vpNode, n8, r0
 	hasCols := c+half < fe.miCols
 	splitSize := int(spec.Partition_Subsize[spec.PARTITION_SPLIT][bsize])
 	p := spec.PARTITION_SPLIT
+	both := false
 	switch {
 	case bsize == spec.BLOCK_8X8 || splitSize < fe.sp.minBsize:
 		p = spec.PARTITION_NONE
@@ -148,9 +149,14 @@ func (fe *frameEnc[P]) nonrdNode(r, c, bsize, depth int, leaves []vpNode, n8, r0
 			}
 		}
 		lvl := min(max(int(spec.Mi_Width_Log2[spec.BLOCK_64X64])-int(spec.Mi_Width_Log2[bsize]), 0), 2)
-		if v.variance() < th[lvl] {
+		va := v.variance()
+		if va < th[lvl] {
 			p = spec.PARTITION_NONE
 		}
+		// vpRD 1: RD-check both orders (the variance only picks the first
+		// one); 2: trust a variance SPLIT. A NONE tried first that codes as
+		// skip ends the search.
+		both = fe.sp.vpRD == 1 || (fe.sp.vpRD == 2 && p == spec.PARTITION_NONE)
 	}
 	if p == spec.PARTITION_NONE && (!hasRows || !hasCols) {
 		p = spec.PARTITION_SPLIT
@@ -158,14 +164,18 @@ func (fe *frameEnc[P]) nonrdNode(r, c, bsize, depth int, leaves []vpNode, n8, r0
 	if fe.numPlanes > 1 && spec.Subsampled_Size[spec.Partition_Subsize[p][bsize]][fe.subX][fe.subY] == spec.BLOCK_INVALID {
 		p = spec.PARTITION_SPLIT
 	}
+	if fe.numPlanes > 1 && spec.Subsampled_Size[bsize][fe.subX][fe.subY] == spec.BLOCK_INVALID {
+		both = false
+	}
 	ctx := fe.grid.partitionCtx(r, c, bsize)
-	cnt := fe.countSink()
-	writePartition(&cnt, &fe.cdf, bsize, ctx, hasRows, hasCols, p)
-	fe.setBlockLambda(r, c, bsize)
-	j := fe.rd(cnt.cost, 0)
-	if p == spec.PARTITION_NONE {
-		j += fe.searchBlockSeg(r, c, bsize, depth+1)
-	} else {
+	code := func(p int) int64 {
+		cnt := fe.countSink()
+		writePartition(&cnt, &fe.cdf, bsize, ctx, hasRows, hasCols, p)
+		fe.setBlockLambda(r, c, bsize)
+		j := fe.rd(cnt.cost, 0)
+		if p == spec.PARTITION_NONE {
+			return j + fe.searchBlockSeg(r, c, bsize, depth+1)
+		}
 		for _, o := range [4][2]int{{0, 0}, {0, half}, {half, 0}, {half, half}} {
 			if bsize == spec.BLOCK_8X8 {
 				j += fe.searchBlockSeg(r+o[0], c+o[1], splitSize, depth+1)
@@ -173,6 +183,28 @@ func (fe *frameEnc[P]) nonrdNode(r, c, bsize, depth int, leaves []vpNode, n8, r0
 			}
 			j += fe.nonrdNode(r+o[0], c+o[1], splitSize, depth+1, leaves, n8, r0, c0, th)
 		}
+		return j
+	}
+	var j int64
+	if both {
+		entry := &fe.snaps[depth][0]
+		best := &fe.snaps[depth][1]
+		entry.save(fe, r, c, bsize, 7, false, nil)
+		j = code(p)
+		if p == spec.PARTITION_NONE && fe.blocks[len(fe.blocks)-1].skip {
+			fe.part[spec.Mi_Width_Log2[bsize]][r*fe.miCols+c] = uint8(p)
+			return j
+		}
+		best.save(fe, r, c, bsize, 7, true, entry)
+		entry.restore(fe)
+		alt := spec.PARTITION_NONE + spec.PARTITION_SPLIT - p
+		if ja := code(alt); ja < j {
+			j, p = ja, alt
+		} else {
+			best.restore(fe)
+		}
+	} else {
+		j = code(p)
 	}
 	fe.part[spec.Mi_Width_Log2[bsize]][r*fe.miCols+c] = uint8(p)
 	if j < 0 {

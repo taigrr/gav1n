@@ -80,6 +80,7 @@ type rateControl struct {
 	offTarget  float64 // budget minus spent bits so far
 	bufLevel   float64 // CBR decoder buffer fullness
 	bufOptimal float64
+	bufInitial float64 // starting fullness: the steering reference while below optimal
 	bufSize    float64
 	underPct   float64
 	overPct    float64
@@ -126,6 +127,7 @@ func newRateControl(cfg *Config) *rateControl {
 	rc.avgBits = rate / rc.fps
 	ms := func(v, def int) float64 { return float64(defInt(v, def)) * rate / 1000 }
 	rc.bufLevel = ms(cfg.BufInitialMs, 4000)
+	rc.bufInitial = rc.bufLevel
 	rc.bufOptimal = ms(cfg.BufOptimalMs, 5000)
 	rc.bufSize = ms(cfg.BufSizeMs, 6000)
 	rc.underPct = float64(defInt(cfg.UndershootPct, 50))

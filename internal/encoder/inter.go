@@ -366,6 +366,10 @@ func (fe *frameEnc[P]) subpelRefine(g *blockGeom, refFrame int, st *mvStack, bes
 	subCost := func(m mv) int64 {
 		sx, sy, stepX, stepY := fe.scaleMV(x, y, int(m[0]), int(m[1]), 0, 0, refFrame)
 		mc.PredictSingle(tmp, bw, ref, refStride, lastX, lastY, sx, sy, stepX, stepY, bw, bh, fe.fp.interpFilterOr(), fe.fp.interpFilterOr(), fe.bitDepth, rnd)
+		if fe.sp.nonrd {
+			s := &fe.src[0]
+			return encdsp.SAD(s.pix[y*s.stride+x:], s.stride, tmp, bw, w, h) + rateCost(m)
+		}
 		return fe.satd(0, x, y, (w+3)&^3, (h+3)&^3, tmp, bw) + rateCost(m)
 	}
 	bestSub := subCost(bestMv)

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/taigrr/gav1n/internal/dsp/encdsp"
+	"github.com/taigrr/gav1n/internal/pixel"
 )
 
 // fpStats are per-frame first-pass statistics (libaom firstpass.c
@@ -224,20 +225,7 @@ func fpRow(a *fpAcc, c fpPlane, p, p2 *fpPlane, r, w, h, bd int) {
 			if (mode == 1 && y0 == 0) || (mode == 2 && x0 == 0) {
 				continue
 			}
-			var s int64
-			for y := 0; y < bh; y++ {
-				for x := 0; x < bw; x++ {
-					pr := dc
-					if mode == 1 {
-						pr = c.at(x0+x, y0-1)
-					} else if mode == 2 {
-						pr = c.at(x0-1, y0+y)
-					}
-					d := int64(c.at(x0+x, y0+y) - pr)
-					s += d * d
-				}
-			}
-			intra = min(intra, s)
+			intra = min(intra, fpIntraSSE(c, x0, y0, bw, bh, mode, dc))
 		}
 		ie := float64(intra) / norm
 		pen := 4 * npx
@@ -327,4 +315,31 @@ func sceneCut(last, cur *fpStats, future []fpStats) bool {
 		old = boost
 	}
 	return boost > 30 && i > 3
+}
+
+// fpIntraSSE is the SSE of a DC (mode 0), V (1) or H (2) prediction of a
+// first-pass block from its source neighbours.
+func fpIntraSSE(c fpPlane, x0, y0, bw, bh, mode int, dc int32) int64 {
+	if c.p8 != nil {
+		return fpIntraSSEOf(c.p8, c.stride, x0, y0, bw, bh, mode, uint8(dc))
+	}
+	return fpIntraSSEOf(c.p16, c.stride, x0, y0, bw, bh, mode, uint16(dc))
+}
+
+func fpIntraSSEOf[P pixel.Pixel](pix []P, stride, x0, y0, bw, bh, mode int, dc P) int64 {
+	var pred [fpBlk * fpBlk]P
+	for y := 0; y < bh; y++ {
+		row := pred[y*fpBlk : y*fpBlk+bw]
+		for x := range row {
+			switch mode {
+			case 0:
+				row[x] = dc
+			case 1:
+				row[x] = pix[(y0-1)*stride+x0+x]
+			default:
+				row[x] = pix[(y0+y)*stride+x0-1]
+			}
+		}
+	}
+	return encdsp.SSE(pix[y0*stride+x0:], stride, pred[:], fpBlk, bw, bh)
 }

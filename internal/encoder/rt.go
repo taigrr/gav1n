@@ -50,8 +50,16 @@ func rtPreset(speed int) *speedCfg {
 		s.subpelSteps = 1
 		s.nRefs = 1
 	}
+	if speed >= 7 {
+		s.varPart = true
+		s.vpRD = 1
+	}
 	if speed >= 9 {
 		s.meRange = 4
+		s.vpRD = 2
+	}
+	if speed >= 10 {
+		s.minBsize = spec.BLOCK_16X16
 	}
 	s.lumaModes = []int{spec.DC_PRED, spec.V_PRED, spec.H_PRED, spec.SMOOTH_PRED, spec.PAETH_PRED}
 	s.uvModes = []int{spec.DC_PRED, spec.UV_CFL_PRED}

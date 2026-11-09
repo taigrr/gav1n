@@ -323,7 +323,7 @@ func TestResize(t *testing.T) {
 }
 
 func TestResizeDynamic(t *testing.T) {
-	cfg := Config{Speed: 9, Threads: 2, GopSize: 1, RateControl: RCCBR, BitrateKbps: 20,
+	cfg := Config{Speed: 9, Threads: 2, GopSize: 1, RateControl: RCCBR, BitrateKbps: 8,
 		ToolConfig: ToolConfig{ResizeMode: 3}}
 	outs := runTools(t, cfg, noisyClip(30, 200, 104, 8, 2))
 	sizes := map[[2]int]bool{}

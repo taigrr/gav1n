@@ -21,7 +21,12 @@ func (fe *frameEnc[P]) searchBlock(r, c, bsize, depth int) int64 {
 	sB := &fe.snaps[depth][5]
 	sA.save(fe, r, c, bsize, 7, false, nil)
 	fe.interPredSSE = math.MaxInt64
-	jInter := fe.searchInterBlock(r, c, bsize, depth)
+	var jInter int64
+	if fe.sp.nonrd {
+		jInter = fe.nonrdInterBlock(r, c, bsize, depth)
+	} else {
+		jInter = fe.searchInterBlock(r, c, bsize, depth)
+	}
 	if fe.sp.skipIntraIfSkip && len(fe.blocks) > 0 && fe.blocks[len(fe.blocks)-1].skip {
 		return jInter
 	}

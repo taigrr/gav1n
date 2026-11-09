@@ -75,7 +75,11 @@ func (e *Encoder) rcArrive(pic *Picture, d int) {
 	if th <= 0 {
 		th = runtime.GOMAXPROCS(0)
 	}
-	s := firstPass(pic, r.prev, r.prev2, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, th)
+	prev2 := r.prev2
+	if e.sp.nonrd {
+		prev2 = nil // real-time: no second-reference statistics
+	}
+	s := firstPass(pic, r.prev, prev2, e.cfg.Width, e.cfg.Height, e.cfg.BitDepth, th)
 	if r.pass1 {
 		r.out = append(r.out, s)
 	} else {

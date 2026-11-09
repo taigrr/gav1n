@@ -136,9 +136,17 @@ func (rc *rateControl) beginGroup(frames []rcFrame, shown []int, ext []rcFrame) 
 		} else {
 			t += t * math.Min(-diff/one, rc.overPct) / 200
 		}
-		// Steer the buffer back towards the optimal level within about a
-		// second (libaom raises active_worst_quality as the buffer drains).
-		t += (rc.bufLevel - rc.bufOptimal) / math.Max(rc.fps, 1)
+		// Steer the buffer back within about a second when it drains below
+		// its starting level or overfills past optimal (libaom raises
+		// active_worst_quality as the buffer drains). Steering towards an
+		// optimal level above the initial one would undershoot the target.
+		ref := math.Min(rc.bufOptimal, rc.bufInitial)
+		if rc.bufLevel > rc.bufOptimal {
+			ref = rc.bufOptimal
+		} else if rc.bufLevel > ref {
+			ref = rc.bufLevel
+		}
+		t += (rc.bufLevel - ref) / math.Max(rc.fps, 1)
 		b = math.Max(n*math.Max(rc.avgBits/16, 200), n*t)
 	default:
 		horizon := math.Max(n, rc.fps/2)

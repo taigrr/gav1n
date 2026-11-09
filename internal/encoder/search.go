@@ -101,6 +101,7 @@ type speedCfg struct {
 	skipSplitDiv     int  // ... and its luma SSE < area * qstep^2 / div (0 = off)
 	nonrd            bool // real-time: variance partitioning and model-RD mode decision (nonrd.go)
 	varPart          bool // with nonrd: variance based partitioning of inter frames (experimental)
+	vpRD             int  // varPart RD check: 0 off, 1 NONE and SPLIT (stop at a skip NONE), 2 NONE nodes only
 	rtSpeed          int  // real-time speed 5..10 (0 = good quality)
 	lfFromQ          bool // deblocking level from q (no search)
 	cdefFromQ        bool // CDEF strength from q (no search)
@@ -890,6 +891,8 @@ func applySpeedOverrides(s *speedCfg, v string) {
 			s.tfLayer = n
 		case "framethreads":
 			s.frameThreads = n
+		case "vprd":
+			s.vpRD = n
 		case "varpart":
 			s.varPart = n != 0
 		case "nrefs":
