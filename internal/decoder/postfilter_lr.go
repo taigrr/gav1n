@@ -201,12 +201,13 @@ func RestoreStripe[P pixel.Pixel](d *Decoder, sc *lrScratch, out, cdef, cur *Fra
 	ds := out.Stride[p]
 	cpix := planePix[P](cdef, p)
 	cs := cdef.Stride[p]
-	for y := (rStart * spec.MI_SIZE) >> subY; y < min((rEnd*spec.MI_SIZE)>>subY, planeH); y++ {
-		copy(dst[y*ds:y*ds+planeW], cpix[y*cs:y*cs+planeW])
-	}
 	if fh.FrameRestorationType[p] == spec.RESTORE_NONE {
+		for y := (rStart * spec.MI_SIZE) >> subY; y < min((rEnd*spec.MI_SIZE)>>subY, planeH); y++ {
+			copy(dst[y*ds:y*ds+planeW], cpix[y*cs:y*cs+planeW])
+		}
 		return
 	}
+	// Only units left unfiltered are copied from CdefFrame below.
 	unitSize := fh.LoopRestorationSize[p]
 	unitRows := countUnits(unitSize, planeH)
 	unitCols := countUnits(unitSize, planeW)
@@ -250,6 +251,9 @@ func RestoreStripe[P pixel.Pixel](d *Decoder, sc *lrScratch, out, cdef, cur *Fra
 			idx := unitRow*unitCols + uc
 			rType := int(d.fs.lrType[p][idx])
 			if rType == spec.RESTORE_NONE {
+				for y := y0; y < y1; y++ {
+					copy(dst[y*ds+x0:y*ds+x1], cpix[y*cs+x0:y*cs+x1])
+				}
 				continue
 			}
 			w := x1 - x0
@@ -267,6 +271,10 @@ func RestoreStripe[P pixel.Pixel](d *Decoder, sc *lrScratch, out, cdef, cur *Fra
 				x := d.fs.lrSgrXqd[p][idx]
 				lr.SelfGuided(o, ds, src, stride, w, h, int(d.fs.lrSgrSet[p][idx]),
 					[2]int{int(x[0]), int(x[1])}, bitDepth, &sc.s)
+			default:
+				for y := y0; y < y1; y++ {
+					copy(dst[y*ds+x0:y*ds+x1], cpix[y*cs+x0:y*cs+x1])
+				}
 			}
 		}
 	}

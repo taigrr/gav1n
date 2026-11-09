@@ -356,7 +356,12 @@ func (r *reconImpl[P]) computePrediction(t *tileState) {
 			predW := blockWidth(b.miSize) >> uint(subX)
 			predH := blockHeight(b.miSize) >> uint(subY)
 			someUseIntra := false
-			for rr := 0; rr < num4x4H<<uint(subY); rr++ {
+			// When the plane block starts at the block itself, every
+			// position scanned below belongs to this block and either
+			// outcome gives the same prediction size; only sub-8x8 chroma
+			// (which covers earlier blocks) needs the scan.
+			ownBlock := candRow == b.miRow && candCol == b.miCol
+			for rr := 0; !ownBlock && rr < num4x4H<<uint(subY); rr++ {
 				for cc := 0; cc < num4x4W<<uint(subX); cc++ {
 					if candRow+rr >= t.fh.MiRows || candCol+cc >= t.fh.MiCols {
 						continue
