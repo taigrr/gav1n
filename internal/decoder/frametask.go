@@ -190,6 +190,7 @@ func (d *Decoder) frameHeaderOBU(r *bitio.Reader, trailing bool) error {
 	w.temporalID, w.spatialID = d.temporalID, d.spatialID
 	w.fh = FrameHeader{TemporalID: d.temporalID, SpatialID: d.spatialID}
 	w.prevFrameID, w.havePrevFrameID = d.prevFrameID, d.havePrevFrameID
+	w.needResync, w.seqChanged = d.needResync, d.seqChanged
 	err := w.parseUncompressedHeader(r, &w.fh)
 	if err == nil {
 		if trailing {
@@ -199,6 +200,7 @@ func (d *Decoder) frameHeaderOBU(r *bitio.Reader, trailing bool) error {
 		}
 	}
 	d.prevFrameID, d.havePrevFrameID = w.prevFrameID, w.havePrevFrameID
+	d.needResync, d.seqChanged = w.needResync, w.seqChanged
 	for i := range d.refs {
 		d.refs[i].valid = w.refs[i].valid
 		d.refs[i].orderHint = w.refs[i].orderHint
@@ -258,7 +260,7 @@ func (d *Decoder) launchFrame() {
 	d.w, d.task, d.tileJobs = nil, nil, nil
 	maxInflight := max(1, min(d.threads(), d.frameThreads()))
 	for len(d.inflight) >= maxInflight {
-		d.inflight[0].wait()
+		d.retire(d.inflight[0])
 		d.inflight = d.inflight[1:]
 	}
 	d.inflight = append(d.inflight, task)
@@ -416,7 +418,7 @@ func (d *Decoder) Outputs() []Output {
 func (d *Decoder) Drain() error {
 	d.abandonFrame(invalidf("incomplete frame at end of stream"))
 	for _, t := range d.inflight {
-		t.wait()
+		d.retire(t)
 	}
 	d.inflight = nil
 	for _, p := range d.pending {
@@ -425,6 +427,15 @@ func (d *Decoder) Drain() error {
 		}
 	}
 	return d.err
+}
+
+// retire waits for a frame in flight and records its error: frames that
+// are never shown would otherwise fail silently.
+func (d *Decoder) retire(t *frameTask) {
+	t.wait()
+	if t.err != nil && d.err == nil {
+		d.err = t.err
+	}
 }
 
 // Err returns the first asynchronous decode error.

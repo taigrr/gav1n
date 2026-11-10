@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/taigrr/gav1n/internal/bitio"
 	"github.com/taigrr/gav1n/internal/spec"
+	"reflect"
 	"sync"
 )
 
@@ -95,6 +96,8 @@ type Options struct {
 type Decoder struct {
 	prevFrameID     int // current_frame_id of the previous frame header
 	havePrevFrameID bool
+	needResync      bool     // no key or intra-only frame since the start or the last error
+	seqChanged      bool     // a differing sequence header awaits its key frame
 	nextTile        int      // expected tg_start of the next tile group
 	metaTU          [][]byte // metadata OBUs of the temporal unit being decoded
 	opts            Options
@@ -154,7 +157,7 @@ type Decoder struct {
 
 // New returns a Decoder.
 func New(opts Options) *Decoder {
-	return &Decoder{opts: opts, cdf: new(CDFContext), saved: new(CDFContext), pool: &framePool{}}
+	return &Decoder{opts: opts, cdf: new(CDFContext), saved: new(CDFContext), pool: &framePool{}, needResync: true}
 }
 
 // Sequence returns the active sequence header (nil before the first one).
@@ -166,6 +169,7 @@ func (d *Decoder) Decode(data []byte) error {
 	err := d.decode(data)
 	if err != nil {
 		d.abandonFrame(err)
+		d.needResync = true
 	}
 	if err != nil && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
 		// e.g. reading past the end of an OBU: every decode failure is
@@ -202,8 +206,14 @@ func (d *Decoder) decode(data []byte) error {
 			d.pending = append(d.pending[:first], d.pending[len(d.pending)-1])
 		}
 	}()
+	frameEnded := false
 	for len(data) > 0 {
 		hdr := data[0]
+		if hdr == 0 && frameEnded {
+			// zero bytes after the end of a frame are skipped (as libaom)
+			data = data[1:]
+			continue
+		}
 		if hdr&0x80 != 0 {
 			return invalidf("forbidden bit set")
 		}
@@ -221,6 +231,9 @@ func (d *Decoder) decode(data []byte) error {
 			pos = 2
 		}
 		var size int
+		if !hasSize {
+			return invalidf("OBU without obu_size in a low-overhead bitstream")
+		}
 		if hasSize {
 			v, n := bitio.ReadLEB128(data[pos:])
 			if n == 0 || v > 1<<32-1 {
@@ -246,9 +259,11 @@ func (d *Decoder) decode(data []byte) error {
 		}
 		d.temporalID, d.spatialID = tid, sid
 		d.obuRest = data
+		wasInFrame := d.seenFrameHeader
 		if err := d.decodeOBU(obuType, payload); err != nil {
 			return err
 		}
+		frameEnded = (wasInFrame || obuType == obuFrame || obuType == obuFrameHeader) && !d.seenFrameHeader
 	}
 	return nil
 }
@@ -263,10 +278,20 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 		if m := d.opts.MaxPixels; m > 0 && s.MaxFrameWidth*s.MaxFrameHeight > m {
 			return fmt.Errorf("%w: max frame size %dx%d exceeds the %d pixel limit", ErrUnsupported, s.MaxFrameWidth, s.MaxFrameHeight, m)
 		}
+		if d.seq != nil && !seqConsistent(d.seq, s) {
+			d.seqChanged = true
+		}
 		d.seq = s
+		if d.seqChanged && d.seenFrameHeader {
+			return invalidf("sequence header changed inside a frame")
+		}
 	case obuTemporalDelimiter:
+		inFrame := d.seenFrameHeader
 		d.abandonFrame(invalidf("temporal unit ended inside a frame"))
 		d.seenFrameHeader = false
+		if inFrame {
+			return invalidf("temporal delimiter inside an incomplete frame")
+		}
 	case obuFrameHeader, obuRedundantFrameHeader:
 		if d.seq == nil {
 			return invalidf("frame header before sequence header")
@@ -307,6 +332,12 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 	case obuPadding:
 		if len(payload) > 0 && lastNonzero(payload) != 0x80 {
 			return invalidf("padding OBU trailing bits invalid")
+		}
+	default:
+		// reserved OBU types are skipped, but their payload must end in
+		// trailing bits (libaom rejects all-zero payloads)
+		if obuType != obuTileList && len(payload) > 0 && lastNonzero(payload) == 0 {
+			return invalidf("reserved OBU type %d without trailing bits", obuType)
 		}
 	}
 	return nil
@@ -372,4 +403,19 @@ func checkMetadata(p []byte) error {
 		}
 	}
 	return nil
+}
+
+// seqConsistent reports whether two sequence headers are equal apart from
+// the per operating point decoder and display model parameters, which may
+// change within a coded video sequence (spec 7.5).
+func seqConsistent(a, b *SequenceHeader) bool {
+	strip := func(s *SequenceHeader) SequenceHeader {
+		c := *s
+		c.OperatingPoints = make([]OperatingPoint, len(s.OperatingPoints))
+		for i, op := range s.OperatingPoints {
+			c.OperatingPoints[i] = OperatingPoint{Idc: op.Idc, SeqLevelIdx: op.SeqLevelIdx, SeqTier: op.SeqTier}
+		}
+		return c
+	}
+	return reflect.DeepEqual(strip(a), strip(b))
 }

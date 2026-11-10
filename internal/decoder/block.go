@@ -184,7 +184,7 @@ func (t *tileState) decodeBlock(r, c, subSize int) error {
 	}
 	if t.fh.FrameIsIntra {
 		t.intraFrameModeInfo()
-		if b.useIntrabc && !t.dvValid() {
+		if b.useIntrabc && (!mvsValid(b) || !t.dvValid()) {
 			return invalidf("intrabc dv %v invalid at mi (%d,%d)", b.mv[0], r, c)
 		}
 	} else {

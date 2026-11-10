@@ -20,8 +20,10 @@ var FourCCAV1 = [4]byte{'A', 'V', '0', '1'}
 // Errors returned by this package.
 var (
 	ErrBadSignature = errors.New("ivf: bad signature")
-	ErrBadHeader    = errors.New("ivf: bad header")
-	ErrFrameTooBig  = errors.New("ivf: frame too large")
+	// ErrBadHeader is no longer returned: NewReader ignores the header
+	// length field. It is kept for compatibility.
+	ErrBadHeader   = errors.New("ivf: bad header")
+	ErrFrameTooBig = errors.New("ivf: frame too large")
 )
 
 // MaxFrameSize bounds frame allocations when reading.
@@ -63,10 +65,8 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if string(b[0:4]) != "DKIF" {
 		return nil, ErrBadSignature
 	}
-	hl := binary.LittleEndian.Uint16(b[6:])
-	if hl < HeaderSize {
-		return nil, ErrBadHeader
-	}
+	// The header length field (bytes 6-7) is ignored, as libaom and
+	// ffmpeg do: frame data always starts at byte 32.
 	h := Header{
 		Version:     binary.LittleEndian.Uint16(b[4:]),
 		Width:       binary.LittleEndian.Uint16(b[12:]),
@@ -76,11 +76,6 @@ func NewReader(r io.Reader) (*Reader, error) {
 		NumFrames:   binary.LittleEndian.Uint32(b[24:]),
 	}
 	copy(h.FourCC[:], b[8:12])
-	if hl > HeaderSize {
-		if _, err := io.CopyN(io.Discard, r, int64(hl-HeaderSize)); err != nil {
-			return nil, fmt.Errorf("ivf: reading header: %w", err)
-		}
-	}
 	return &Reader{r: r, Header: h}, nil
 }
 

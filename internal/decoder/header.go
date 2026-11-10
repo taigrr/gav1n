@@ -56,6 +56,9 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 	} else {
 		fh.ShowExistingFrame = r.Bool()
 		if fh.ShowExistingFrame {
+			if d.seqChanged {
+				return invalidf("new sequence header starts with a show_existing_frame")
+			}
 			fh.FrameToShowMapIdx = r.F(3)
 			if seq.DecoderModelInfoPresent && !seq.EqualPictureInterval {
 				r.F(seq.FramePresentationTimeLenMinus1 + 1)
@@ -77,6 +80,8 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 			fh.FrameType = ref.frameType
 			if fh.FrameType == spec.KEY_FRAME {
 				fh.RefreshFrameFlags = allFrames
+				// refreshing every slot resynchronizes like a key frame
+				d.needResync = false
 			}
 			if seq.FilmGrainParamsPresent {
 				fh.FilmGrain = ref.grain
@@ -103,11 +108,27 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 			return invalidf("still pictures must be coded as shown key frames")
 		}
 	}
-	if fh.FrameType == spec.KEY_FRAME && fh.ShowFrame {
-		for i := range d.refs {
-			d.refs[i].valid = false
-			d.refs[i].orderHint = 0
+	if d.seqChanged {
+		// a changed sequence header starts a new coded video sequence,
+		// which must begin with a key frame (spec 7.5)
+		if fh.FrameType != spec.KEY_FRAME {
+			return invalidf("sequence header changed without a key frame")
 		}
+		d.seqChanged = false
+		d.havePrevFrameID = false
+		d.resetRefs()
+	}
+	if d.needResync {
+		// libaom: after an error (or at the start) only a key or intra-only
+		// frame can resynchronize; it also drops every reference
+		if !fh.FrameIsIntra {
+			return invalidf("key or intra-only frame required to reset decoder state")
+		}
+		d.resetRefs()
+		d.needResync = false
+	}
+	if fh.FrameType == spec.KEY_FRAME && fh.ShowFrame {
+		d.resetRefs()
 		for i := 0; i < spec.REFS_PER_FRAME; i++ {
 			fh.OrderHints[spec.LAST_FRAME+i] = 0
 		}
@@ -1128,4 +1149,12 @@ func checkAlignmentZero(r *bitio.Reader) error {
 		return invalidf("byte_alignment() is not all 0 bits")
 	}
 	return nil
+}
+
+// resetRefs marks every reference slot empty.
+func (d *Decoder) resetRefs() {
+	for i := range d.refs {
+		d.refs[i].valid = false
+		d.refs[i].orderHint = 0
+	}
 }
