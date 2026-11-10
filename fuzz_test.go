@@ -44,7 +44,8 @@ func fuzzSplit(data []byte) [][]byte {
 }
 
 // fuzzSeeds returns the first temporal units of the smallest conformance
-// vectors plus a few encoder streams with assorted tools.
+// vectors, libaom's invalid file set and a few encoder streams with
+// assorted tools.
 func fuzzSeeds(tb testing.TB) [][]byte {
 	var seeds [][]byte
 	paths, _ := filepath.Glob("testdata/vectors/*.ivf")
@@ -69,6 +70,22 @@ func fuzzSeeds(tb testing.TB) [][]byte {
 			frames, _ := r.ReadAll()
 			var tus [][]byte
 			for _, fr := range frames[:min(len(frames), 4)] {
+				tus = append(tus, fr.Data)
+			}
+			seeds = append(seeds, fuzzFrame(tus))
+		}
+		f.Close()
+	}
+	invalid, _ := filepath.Glob("testdata/libaom-invalid/*.ivf")
+	for _, p := range invalid {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		if r, err := ivf.NewReader(f); err == nil {
+			frames, _ := r.ReadAll()
+			var tus [][]byte
+			for _, fr := range frames {
 				tus = append(tus, fr.Data)
 			}
 			seeds = append(seeds, fuzzFrame(tus))
