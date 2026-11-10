@@ -26,6 +26,7 @@ type Decoder struct {
 	dif            uint64
 	rng            uint32
 	cnt            int
+	fill           int // window bits added by refills (SymbolMaxBits accounting)
 	AllowCDFUpdate bool
 }
 
@@ -36,11 +37,13 @@ func (d *Decoder) Init(data []byte, disableCDFUpdate bool) {
 	d.dif = 0
 	d.rng = 0x8000
 	d.cnt = -15
+	d.fill = 0
 	d.AllowCDFUpdate = !disableCDFUpdate
 	d.refill()
 }
 
 func (d *Decoder) refill() {
+	in := d.cnt
 	c := winSize - d.cnt - 24
 	dif := d.dif
 	buf := d.buf
@@ -52,6 +55,7 @@ func (d *Decoder) refill() {
 		d.dif = dif | x<<uint(c&7)
 		c = (c & 7) - 8
 		d.cnt = winSize - c - 24
+		d.fill += d.cnt - in
 		d.pos = pos + k
 		return
 	}
@@ -69,6 +73,7 @@ func (d *Decoder) refill() {
 	}
 	d.dif = dif
 	d.cnt = winSize - c - 24
+	d.fill += d.cnt - in
 	d.pos = pos
 }
 
@@ -342,4 +347,36 @@ func (d *Decoder) Refill(dif uint64, cnt int) (uint64, int) {
 	d.dif, d.cnt = dif, cnt
 	d.refill()
 	return d.dif, d.cnt
+}
+
+// Overread reports whether the symbols decoded so far consumed more bits
+// than the tile data holds: the exit_symbol requirement SymbolMaxBits >=
+// -14 (spec 8.2.4) does not hold. libaom rejects such tiles ("Failed to
+// decode tile data").
+func (d *Decoder) Overread() bool {
+	shifted := d.fill - d.cnt - 15
+	return shifted > 8*len(d.buf)-1
+}
+
+// TrailingOK checks the exit_symbol requirements on the tile data after the
+// last symbol (spec 8.2.4, libaom check_trailing_bits_after_symbol_coder):
+// the bit following the consumed bits is 1 and every later bit of the tile
+// is 0.
+func (d *Decoder) TrailingOK() bool {
+	if d.Overread() {
+		return false
+	}
+	nb := d.fill - d.cnt - 15 + 1 // libaom aom_reader_tell
+	nBytes := (nb + 7) >> 3
+	last := d.buf[nBytes-1]
+	pattern := byte(128 >> uint((nb-1)&7))
+	if last&(2*pattern-1) != pattern {
+		return false
+	}
+	for _, b := range d.buf[nBytes:] {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }

@@ -79,12 +79,13 @@ type blockState struct {
 
 // tileState is the per-tile decoding context.
 type tileState struct {
-	d   *Decoder
-	fh  *FrameHeader
-	seq *SequenceHeader
-	sd  entropy.Decoder
-	cdf *CDFContext
-	fmi *FrameMI
+	badSegment bool // segment_id above LastActiveSegId in the current block
+	d          *Decoder
+	fh         *FrameHeader
+	seq        *SequenceHeader
+	sd         entropy.Decoder
+	cdf        *CDFContext
+	fmi        *FrameMI
 
 	tileNum              int
 	miRowStart, miRowEnd int

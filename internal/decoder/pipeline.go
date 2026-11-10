@@ -214,6 +214,10 @@ func (d *Decoder) decodeFramePipelined(jobs []tileJob) error {
 					pcond.Broadcast()
 					pmu.Unlock()
 				}
+				if !t.sd.TrailingOK() {
+					fail(errTileTrailing)
+					return
+				}
 				d.endTile(t)
 				if !fh.DisableFrameEndUpdateCdf && j.tileNum == fh.ContextUpdateTileID {
 					d.publishFrameCdf(t.cdf)

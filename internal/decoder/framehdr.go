@@ -47,6 +47,7 @@ type FrameHeader struct {
 	AllowScreenContentTools  int
 	ForceIntegerMv           int
 	CurrentFrameID           int
+	grainRefBad              bool // film_grain_params_ref_idx not in ref_frame_idx
 	FrameSizeOverride        bool
 	OrderHint                int
 	PrimaryRefFrame          int

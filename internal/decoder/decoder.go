@@ -93,12 +93,15 @@ type Options struct {
 
 // Decoder holds the full AV1 decoding state.
 type Decoder struct {
-	metaTU [][]byte // metadata OBUs of the temporal unit being decoded
-	opts   Options
-	seq    *SequenceHeader
-	refs   [spec.NUM_REF_FRAMES]refSlot
-	cdf    *CDFContext
-	saved  *CDFContext
+	prevFrameID     int // current_frame_id of the previous frame header
+	havePrevFrameID bool
+	nextTile        int      // expected tg_start of the next tile group
+	metaTU          [][]byte // metadata OBUs of the temporal unit being decoded
+	opts            Options
+	seq             *SequenceHeader
+	refs            [spec.NUM_REF_FRAMES]refSlot
+	cdf             *CDFContext
+	saved           *CDFContext
 
 	fh              FrameHeader
 	seenFrameHeader bool
@@ -220,7 +223,7 @@ func (d *Decoder) decode(data []byte) error {
 		var size int
 		if hasSize {
 			v, n := bitio.ReadLEB128(data[pos:])
-			if n == 0 {
+			if n == 0 || v > 1<<32-1 {
 				return invalidf("bad leb128")
 			}
 			pos += n
@@ -275,7 +278,7 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 			return d.cameraHeaderOBU(payload)
 		}
 		r := bitio.NewReader(payload)
-		return d.frameHeaderOBU(r)
+		return d.frameHeaderOBU(r, true)
 	case obuFrame:
 		if d.seq == nil {
 			return invalidf("frame before sequence header")
@@ -284,20 +287,27 @@ func (d *Decoder) decodeOBU(obuType int, payload []byte) error {
 			return err
 		}
 		r := bitio.NewReader(payload)
-		if err := d.frameHeaderOBU(r); err != nil {
+		if err := d.frameHeaderOBU(r, false); err != nil {
 			return err
 		}
 		r.ByteAlign()
-		return d.tileGroupOBU(payload[r.Pos()>>3:])
+		return d.tileGroupOBU(payload[r.Pos()>>3:], true)
 	case obuTileGroup:
 		if !d.seenFrameHeader {
 			return invalidf("tile group without frame header")
 		}
-		return d.tileGroupOBU(payload)
+		return d.tileGroupOBU(payload, false)
 	case obuTileList:
 		return d.tileListOBU(payload)
 	case obuMetadata:
+		if err := checkMetadata(payload); err != nil {
+			return err
+		}
 		d.metaTU = append(d.metaTU, append([]byte(nil), payload...))
+	case obuPadding:
+		if len(payload) > 0 && lastNonzero(payload) != 0x80 {
+			return invalidf("padding OBU trailing bits invalid")
+		}
 	}
 	return nil
 }
@@ -312,3 +322,54 @@ var traceHeader func(d *Decoder)
 // SetPTS sets the presentation time given to the frames output by the next
 // Decode call (its temporal unit).
 func (d *Decoder) SetPTS(pts int64) { d.tuPTS = pts }
+
+// lastNonzero returns the last nonzero byte of b (0 if none).
+func lastNonzero(b []byte) byte {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] != 0 {
+			return b[i]
+		}
+	}
+	return 0
+}
+
+// checkMetadata enforces the metadata OBU payload sizes and trailing bits
+// that libaom checks (HDR CLL / MDCV sizes, ITU-T T.35 trailing byte).
+func checkMetadata(p []byte) error {
+	typ, n := bitio.ReadLEB128(p)
+	if n == 0 {
+		return invalidf("bad metadata_type")
+	}
+	body := p[n:]
+	zeroAfter := func(i int) bool {
+		for _, b := range body[i:] {
+			if b != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	switch typ {
+	case 1: // METADATA_TYPE_HDR_CLL
+		if len(body) < 5 || body[4] != 0x80 || !zeroAfter(5) {
+			return invalidf("HDR CLL metadata payload size")
+		}
+	case 2: // METADATA_TYPE_HDR_MDCV
+		if len(body) < 25 || body[24] != 0x80 || !zeroAfter(25) {
+			return invalidf("HDR MDCV metadata payload size")
+		}
+	case 4: // METADATA_TYPE_ITUT_T35
+		cc := 1
+		if len(body) > 0 && body[0] == 0xFF {
+			cc = 2
+		}
+		end := len(body) - 1
+		for end >= 0 && body[end] == 0 {
+			end--
+		}
+		if len(body) < cc || end < cc || body[end] != 0x80 {
+			return invalidf("ITU-T T.35 metadata trailing bits")
+		}
+	}
+	return nil
+}

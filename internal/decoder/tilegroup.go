@@ -119,7 +119,7 @@ func (d *Decoder) startFrame() error {
 
 // tileGroupOBU parses a tile group header and queues its tiles on the frame
 // in progress; the last tile group launches decoding of the frame.
-func (d *Decoder) tileGroupOBU(data []byte) error {
+func (d *Decoder) tileGroupOBU(data []byte, inFrameOBU bool) error {
 	w := d.w
 	if w == nil {
 		return invalidf("tile group without a frame in progress")
@@ -130,6 +130,9 @@ func (d *Decoder) tileGroupOBU(data []byte) error {
 	startEndPresent := false
 	if numTiles > 1 {
 		startEndPresent = r.Bool()
+	}
+	if startEndPresent && inFrameOBU {
+		return invalidf("tile_start_and_end_present_flag set in an OBU_FRAME")
 	}
 	tgStart, tgEnd := 0, numTiles-1
 	if numTiles > 1 && startEndPresent {
@@ -142,6 +145,10 @@ func (d *Decoder) tileGroupOBU(data []byte) error {
 	if tgEnd >= numTiles || tgStart > tgEnd {
 		return invalidf("bad tile group range %d..%d", tgStart, tgEnd)
 	}
+	if tgStart != w.nextTile {
+		return invalidf("tg_start %d, expected %d", tgStart, w.nextTile)
+	}
+	w.nextTile = tgEnd + 1
 	buf := d.tileBuf(len(data))
 	copy(buf, data)
 	for tileNum := tgStart; tileNum <= tgEnd; tileNum++ {
@@ -203,9 +210,16 @@ func (d *Decoder) decodeTile(t *tileState, data []byte, tileNum, tileRow, tileCo
 			return err
 		}
 	}
+	if !t.sd.TrailingOK() {
+		return errTileTrailing
+	}
 	d.endTile(t)
 	return nil
 }
+
+// errTileTrailing reports tile data shorter than its symbols need (the
+// exit_symbol requirement SymbolMaxBits >= -14, spec 8.2.4).
+var errTileTrailing = invalidf("tile data overread or bad trailing bits after the last symbol")
 
 func (d *Decoder) sbSize4() int {
 	if d.seq.Use128x128 {

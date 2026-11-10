@@ -108,6 +108,9 @@ func parseSequenceHeader(r *bitio.Reader, operatingPoint int) (*SequenceHeader, 
 	}
 	s.StillPicture = r.Bool()
 	s.ReducedStillPictureHeader = r.Bool()
+	if s.ReducedStillPictureHeader && !s.StillPicture {
+		return nil, invalidf("reduced_still_picture_header without still_picture")
+	}
 	if s.ReducedStillPictureHeader {
 		s.OperatingPoints = []OperatingPoint{{SeqLevelIdx: r.F(5)}}
 	} else {
@@ -118,6 +121,12 @@ func parseSequenceHeader(r *bitio.Reader, operatingPoint int) (*SequenceHeader, 
 			s.EqualPictureInterval = r.Bool()
 			if s.EqualPictureInterval {
 				s.NumTicksPerPictureMinus1 = r.UVLC()
+				if s.NumTicksPerPictureMinus1 == 1<<32-1 {
+					return nil, invalidf("num_ticks_per_picture_minus_1 out of range")
+				}
+			}
+			if s.NumUnitsInDisplayTick == 0 || s.TimeScale == 0 {
+				return nil, invalidf("num_units_in_display_tick and time_scale must be greater than 0")
 			}
 			s.DecoderModelInfoPresent = r.Bool()
 			if s.DecoderModelInfoPresent {
@@ -154,6 +163,16 @@ func parseSequenceHeader(r *bitio.Reader, operatingPoint int) (*SequenceHeader, 
 			}
 		}
 	}
+	for i, op := range s.OperatingPoints {
+		if !validSeqLevel(op.SeqLevelIdx) {
+			return nil, invalidf("seq_level_idx %d is not defined", op.SeqLevelIdx)
+		}
+		for _, o := range s.OperatingPoints[:i] {
+			if o.Idc == op.Idc {
+				return nil, invalidf("duplicate operating_point_idc %#x", op.Idc)
+			}
+		}
+	}
 	if operatingPoint < 0 || operatingPoint >= len(s.OperatingPoints) {
 		operatingPoint = 0
 	}
@@ -168,6 +187,9 @@ func parseSequenceHeader(r *bitio.Reader, operatingPoint int) (*SequenceHeader, 
 	if s.FrameIDNumbersPresent {
 		s.DeltaFrameIDLengthMinus2 = r.F(4)
 		s.AdditionalFrameIDLengthMinus1 = r.F(3)
+		if s.AdditionalFrameIDLengthMinus1+s.DeltaFrameIDLengthMinus2+3 > 16 {
+			return nil, invalidf("frame id length exceeds 16 bits")
+		}
 	}
 	s.Use128x128 = r.Bool()
 	s.EnableFilterIntra = r.Bool()
@@ -206,15 +228,20 @@ func parseSequenceHeader(r *bitio.Reader, operatingPoint int) (*SequenceHeader, 
 	s.EnableSuperres = r.Bool()
 	s.EnableCdef = r.Bool()
 	s.EnableRestoration = r.Bool()
-	parseColorConfig(r, s)
+	if err := parseColorConfig(r, s); err != nil {
+		return nil, err
+	}
 	s.FilmGrainParamsPresent = r.Bool()
 	if r.Err != nil {
 		return nil, invalidf("truncated sequence header")
 	}
+	if err := checkTrailingBits(r, "sequence header"); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
-func parseColorConfig(r *bitio.Reader, s *SequenceHeader) {
+func parseColorConfig(r *bitio.Reader, s *SequenceHeader) error {
 	highBitdepth := r.Bool()
 	s.BitDepth = 8
 	if s.Profile == 2 && highBitdepth {
@@ -247,10 +274,13 @@ func parseColorConfig(r *bitio.Reader, s *SequenceHeader) {
 		s.ColorRange = r.F(1)
 		s.SubsamplingX, s.SubsamplingY = 1, 1
 		s.ChromaSamplePosition = spec.CSP_UNKNOWN
-		return
+		return nil
 	case s.ColorPrimaries == spec.CP_BT_709 && s.TransferCharacteristics == spec.TC_SRGB &&
 		s.MatrixCoefficients == spec.MC_IDENTITY:
 		s.ColorRange = 1
+		if !(s.Profile == 1 || (s.Profile == 2 && s.BitDepth == 12)) {
+			return invalidf("sRGB 4:4:4 not allowed in profile %d at %d bits", s.Profile, s.BitDepth)
+		}
 	default:
 		s.ColorRange = r.F(1)
 		switch s.Profile {
@@ -267,9 +297,23 @@ func parseColorConfig(r *bitio.Reader, s *SequenceHeader) {
 				s.SubsamplingX = 1
 			}
 		}
+		if s.MatrixCoefficients == spec.MC_IDENTITY && (s.SubsamplingX != 0 || s.SubsamplingY != 0) {
+			return invalidf("identity matrix coefficients with chroma subsampling")
+		}
 		if s.SubsamplingX != 0 && s.SubsamplingY != 0 {
 			s.ChromaSamplePosition = r.F(2)
 		}
 	}
 	s.SeparateUVDeltaQ = r.Bool()
+	return nil
+}
+
+// validSeqLevel reports whether seq_level_idx is a defined level (Annex A)
+// or the maximum parameters level, as libaom checks.
+func validSeqLevel(idx int) bool {
+	switch idx {
+	case 0, 1, 4, 5, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 31:
+		return true
+	}
+	return false
 }

@@ -178,7 +178,10 @@ func (d *Decoder) putWorker(w *Decoder) {
 	d.wmu.Unlock()
 }
 
-func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
+// frameHeaderOBU decodes a frame header; trailing selects the
+// frame_header_obu trailing_bits check (OBU_FRAME_HEADER) instead of the
+// zero byte_alignment of OBU_FRAME.
+func (d *Decoder) frameHeaderOBU(r *bitio.Reader, trailing bool) error {
 	d.abandonFrame(invalidf("frame header before the previous frame's last tile group"))
 	w := d.getWorker()
 	w.opts, w.seq, w.pool, w.refs = d.opts, d.seq, d.pool, d.refs
@@ -186,7 +189,16 @@ func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
 	w.inflightMax = max(1, min(d.threads(), d.frameThreads()))
 	w.temporalID, w.spatialID = d.temporalID, d.spatialID
 	w.fh = FrameHeader{TemporalID: d.temporalID, SpatialID: d.spatialID}
+	w.prevFrameID, w.havePrevFrameID = d.prevFrameID, d.havePrevFrameID
 	err := w.parseUncompressedHeader(r, &w.fh)
+	if err == nil {
+		if trailing {
+			err = checkTrailingBits(r, "frame header")
+		} else if !w.fh.ShowExistingFrame {
+			err = checkAlignmentZero(r)
+		}
+	}
+	d.prevFrameID, d.havePrevFrameID = w.prevFrameID, w.havePrevFrameID
 	for i := range d.refs {
 		d.refs[i].valid = w.refs[i].valid
 		d.refs[i].orderHint = w.refs[i].orderHint
@@ -214,6 +226,7 @@ func (d *Decoder) frameHeaderOBU(r *bitio.Reader) error {
 		return nil
 	}
 	d.seenFrameHeader = true
+	w.nextTile = 0
 	task := newTask()
 	task.num = d.frameNum
 	w.task = task

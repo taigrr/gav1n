@@ -60,12 +60,16 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 			if seq.DecoderModelInfoPresent && !seq.EqualPictureInterval {
 				r.F(seq.FramePresentationTimeLenMinus1 + 1)
 			}
+			displayID := -1
 			if seq.FrameIDNumbersPresent {
-				r.F(idLen)
+				displayID = r.F(idLen)
 			}
 			ref := &d.refs[fh.FrameToShowMapIdx]
 			if !ref.valid {
 				return invalidf("show_existing_frame of empty slot %d", fh.FrameToShowMapIdx)
+			}
+			if displayID >= 0 && displayID != ref.frameID {
+				return invalidf("display_frame_id %d does not match slot %d", displayID, fh.FrameToShowMapIdx)
 			}
 			if !ref.showable {
 				return invalidf("show_existing_frame of non-showable frame in slot %d", fh.FrameToShowMapIdx)
@@ -95,6 +99,9 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 		} else {
 			fh.ErrorResilientMode = r.Bool()
 		}
+		if seq.StillPicture && (fh.FrameType != spec.KEY_FRAME || !fh.ShowFrame) {
+			return invalidf("still pictures must be coded as shown key frames")
+		}
 	}
 	if fh.FrameType == spec.KEY_FRAME && fh.ShowFrame {
 		for i := range d.refs {
@@ -123,6 +130,13 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 	}
 	if seq.FrameIDNumbersPresent {
 		fh.CurrentFrameID = r.F(idLen)
+		if d.havePrevFrameID && !(fh.FrameType == spec.KEY_FRAME && fh.ShowFrame) {
+			diff := (fh.CurrentFrameID - d.prevFrameID + (1 << uint(idLen))) % (1 << uint(idLen))
+			if diff == 0 || diff >= 1<<uint(idLen-1) {
+				return invalidf("current_frame_id %d invalid after %d", fh.CurrentFrameID, d.prevFrameID)
+			}
+		}
+		d.prevFrameID, d.havePrevFrameID = fh.CurrentFrameID, true
 		diffLen := seq.DeltaFrameIDLengthMinus2 + 2
 		cur := fh.CurrentFrameID
 		for i := range d.refs {
@@ -166,6 +180,9 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 		fh.RefreshFrameFlags = allFrames
 	} else {
 		fh.RefreshFrameFlags = r.F(8)
+		if fh.FrameType == spec.INTRA_ONLY_FRAME && fh.RefreshFrameFlags == allFrames {
+			return invalidf("intra_only frame with refresh_frame_flags 0xff")
+		}
 	}
 	if !fh.FrameIsIntra || fh.RefreshFrameFlags != allFrames {
 		if fh.ErrorResilientMode && seq.EnableOrderHint {
@@ -240,6 +257,13 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 				return err
 			}
 			d.renderSize(r, fh)
+		}
+		for i := 0; i < spec.REFS_PER_FRAME; i++ {
+			ref := &d.refs[fh.RefFrameIdx[i]]
+			if 2*fh.FrameWidth < ref.upscaledWidth || 2*fh.FrameHeight < ref.frameHeight ||
+				fh.FrameWidth > 16*ref.upscaledWidth || fh.FrameHeight > 16*ref.frameHeight {
+				return invalidf("reference %d (%dx%d) out of the scaling range of a %dx%d frame", i, ref.upscaledWidth, ref.frameHeight, fh.FrameWidth, fh.FrameHeight)
+			}
 		}
 		if fh.ForceIntegerMv != 0 {
 			fh.AllowHighPrecisionMv = false
@@ -352,6 +376,9 @@ func (d *Decoder) parseUncompressedHeader(r *bitio.Reader, fh *FrameHeader) erro
 	d.filmGrainParams(r, fh)
 	if r.Err != nil {
 		return invalidf("truncated frame header")
+	}
+	if fh.grainRefBad {
+		return invalidf("film_grain_params_ref_idx is not a reference of the frame")
 	}
 	if err := d.checkFilmGrain(&fh.FilmGrain); err != nil {
 		return err
@@ -960,6 +987,12 @@ func (d *Decoder) filmGrainParams(r *bitio.Reader, fh *FrameHeader) {
 	}
 	if !g.UpdateGrain {
 		idx := r.F(3)
+		fh.grainRefBad = true
+		for _, s := range fh.RefFrameIdx {
+			if s == idx {
+				fh.grainRefBad = false
+			}
+		}
 		seed := g.GrainSeed
 		// it is a requirement that idx is one of ref_frame_idx
 		*g = d.refs[idx].grain
@@ -1075,6 +1108,24 @@ func (d *Decoder) checkFilmGrain(g *FilmGrainParams) error {
 	}
 	if d.seq.SubsamplingX == 1 && d.seq.SubsamplingY == 1 && (g.NumCbPoints == 0) != (g.NumCrPoints == 0) {
 		return invalidf("film grain: 4:2:0 with only one chroma plane scaled")
+	}
+	return nil
+}
+
+// checkTrailingBits checks trailing_bits() up to the next byte boundary:
+// a one bit followed by zeros (libaom av1_check_trailing_bits).
+func checkTrailingBits(r *bitio.Reader, what string) error {
+	n := 8 - r.Pos()%8
+	if v := r.F(n); v != 1<<uint(n-1) || r.Err != nil {
+		return invalidf("%s trailing bits invalid", what)
+	}
+	return nil
+}
+
+// checkAlignmentZero checks that byte_alignment() bits are zero.
+func checkAlignmentZero(r *bitio.Reader) error {
+	if n := (8 - r.Pos()%8) % 8; n > 0 && r.F(n) != 0 {
+		return invalidf("byte_alignment() is not all 0 bits")
 	}
 	return nil
 }

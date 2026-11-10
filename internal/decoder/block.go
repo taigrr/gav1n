@@ -85,6 +85,10 @@ func (t *tileState) decodePartition(r, c, bSize int) error {
 		}
 	}
 	subSize := int(spec.Partition_Subsize[partition][bSize])
+	if subSize >= spec.BLOCK_INVALID ||
+		int(spec.Subsampled_Size[subSize][t.seq.SubsamplingX][t.seq.SubsamplingY]) == spec.BLOCK_INVALID {
+		return invalidf("partition %d of block size %d invalid with this subsampling", partition, bSize)
+	}
 	splitSize := int(spec.Partition_Subsize[spec.PARTITION_SPLIT][bSize])
 	var err error
 	db := func(rr, cc, bs int) {
@@ -185,6 +189,13 @@ func (t *tileState) decodeBlock(r, c, subSize int) error {
 		}
 	} else {
 		t.interFrameModeInfo()
+		if b.isInter && !mvsValid(b) {
+			return invalidf("motion vector %v out of range at mi (%d,%d)", b.mv, r, c)
+		}
+	}
+	if t.badSegment {
+		t.badSegment = false
+		return invalidf("segment_id out of range at mi (%d,%d)", r, c)
 	}
 	t.paletteTokens()
 	t.readBlockTxSize()
@@ -491,6 +502,9 @@ func (t *tileState) readSegmentID() {
 	}
 	v := t.sym(t.cdf.SegmentID[ctx][:])
 	b.segmentID = negDeinterleave(v, pred, t.fh.LastActiveSegID+1)
+	if b.segmentID < 0 || b.segmentID > t.fh.LastActiveSegID {
+		t.badSegment = true
+	}
 }
 
 func negDeinterleave(diff, ref, mx int) int {
@@ -850,6 +864,24 @@ func (t *tileState) dvValid() bool {
 	wf := gradient * (activeSbRow - srcSbRow)
 	if srcSbRow > activeSbRow || srcSb64Col >= activeSb64Col-spec.INTRABC_DELAY_SB64+wf {
 		return false
+	}
+	return true
+}
+
+// mvsValid is the range part of is_mv_valid (assign_mv semantics): every
+// used motion vector component must be within (-(1<<14), 1<<14). libaom
+// marks the frame corrupt otherwise.
+func mvsValid(b *blockState) bool {
+	n := 1
+	if b.refFrame[1] > spec.INTRA_FRAME {
+		n = 2
+	}
+	for i := 0; i < n; i++ {
+		for _, v := range b.mv[i] {
+			if v <= -(1<<14) || v >= 1<<14 {
+				return false
+			}
+		}
 	}
 	return true
 }

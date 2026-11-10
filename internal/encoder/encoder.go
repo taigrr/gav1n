@@ -159,6 +159,10 @@ func New(cfg Config) (*Encoder, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.StillPicture || cfg.ReducedStillHeader {
+		// a still picture is a single shown key frame: no layers
+		sl, tl = 1, 1
+	}
 	if sl*tl > 1 {
 		// layered streams use the low-delay structure
 		cfg.GopSize = 1
