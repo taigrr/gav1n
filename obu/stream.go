@@ -113,7 +113,10 @@ func (l *LowOverheadReader) readOBU() ([]byte, Header, error) {
 	if b&0x04 != 0 {
 		e, err := l.r.ReadByte()
 		if err != nil {
-			return nil, Header{}, io.ErrUnexpectedEOF
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, Header{}, err
 		}
 		raw = append(raw, e)
 	}
@@ -138,7 +141,10 @@ func (l *LowOverheadReader) readOBU() ([]byte, Header, error) {
 	n := len(raw)
 	raw = append(raw, make([]byte, size)...)
 	if _, err := io.ReadFull(l.r, raw[n:]); err != nil {
-		return nil, Header{}, io.ErrUnexpectedEOF
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, Header{}, err
 	}
 	return raw, h, nil
 }
