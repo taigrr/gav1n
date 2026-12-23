@@ -48,3 +48,34 @@ func TestAnnexBReaderTruncated(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// streamErrorReader injects an error after the preceding stream bytes.
+type streamErrorReader struct{ err error }
+
+func (r streamErrorReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestLowOverheadReaderIOErrors(t *testing.T) {
+	readErr := errors.New("test: source read failed")
+	for _, test := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "extension", data: []byte{0x16}},
+		{name: "size", data: []byte{0x12}},
+		{name: "payload", data: []byte{0x32, 0x02}},
+		{name: "partial payload", data: []byte{0x32, 0x02, 0x00}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, sourceErr := range []error{readErr, io.EOF} {
+				reader := NewLowOverheadReader(io.MultiReader(bytes.NewReader(test.data), streamErrorReader{sourceErr}))
+				want := sourceErr
+				if errors.Is(sourceErr, io.EOF) {
+					want = io.ErrUnexpectedEOF
+				}
+				if _, err := reader.Next(); !errors.Is(err, want) {
+					t.Errorf("source error %v: got %v, want %v", sourceErr, err, want)
+				}
+			}
+		})
+	}
+}
