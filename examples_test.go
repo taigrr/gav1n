@@ -194,3 +194,47 @@ func ExampleNewFrame() {
 	fmt.Println(len(f.Planes[1].Pix16), f.Planes[2].Width)
 	// Output: 518400 960
 }
+
+// ExampleDecodeIVF ranges over every frame of an IVF file.
+func ExampleDecodeIVF() {
+	enc, err := gav1n.NewEncoder(gav1n.EncoderOptions{Width: 64, Height: 48, Speed: 9, Threads: 1})
+	if err != nil {
+		log.Fatal(err)
+	}
+	var file bytes.Buffer
+	w, err := ivf.NewWriter(&file, ivf.Header{Width: 64, Height: 48})
+	if err != nil {
+		log.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		pks, err := enc.Encode(grayFrame(64, 48, i))
+		if err != nil {
+			log.Fatal(err)
+		}
+		for _, pk := range pks {
+			w.WriteFrame(pk.PTS, pk.Data)
+		}
+	}
+	pks, err := enc.Flush()
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, pk := range pks {
+		w.WriteFrame(pk.PTS, pk.Data)
+	}
+	enc.Close()
+
+	for f, err := range gav1n.DecodeIVF(&file, gav1n.DecoderOptions{}) {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(f.PTS, f.Width, f.Height)
+		f.Release()
+	}
+	// Output:
+	// 0 64 48
+	// 1 64 48
+	// 2 64 48
+	// 3 64 48
+	// 4 64 48
+}

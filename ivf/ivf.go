@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 )
 
 // HeaderSize is the size of the IVF file header in bytes.
@@ -107,6 +108,23 @@ func (r *Reader) NextInto(buf []byte) (Frame, error) {
 		return Frame{}, err
 	}
 	return Frame{Timestamp: ts, Data: buf}, nil
+}
+
+// All returns an iterator over the remaining frames. It stops at end of
+// file; any other read error is yielded once, with a zero Frame, and ends
+// the iteration.
+func (r *Reader) All() iter.Seq2[Frame, error] {
+	return func(yield func(Frame, error) bool) {
+		for {
+			f, err := r.Next()
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if !yield(f, err) || err != nil {
+				return
+			}
+		}
+	}
 }
 
 // ReadAll reads all remaining frames.

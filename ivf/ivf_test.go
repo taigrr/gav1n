@@ -170,3 +170,43 @@ func TestWriterShortWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestReaderAll(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, Header{Width: 16, Height: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if err := w.WriteFrame(int64(i*10), []byte{byte(i), 1, 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := buf.Bytes()
+	r, err := NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for f, err := range r.All() {
+		if err != nil || f.Timestamp != int64(n*10) || f.Data[0] != byte(n) {
+			t.Fatalf("frame %d: %+v %v", n, f, err)
+		}
+		n++
+	}
+	if n != 4 {
+		t.Fatalf("got %d frames", n)
+	}
+	r, _ = NewReader(bytes.NewReader(data[:len(data)-1]))
+	n, errs := 0, 0
+	for _, err := range r.All() {
+		if err != nil {
+			errs++
+		} else {
+			n++
+		}
+	}
+	if n != 3 || errs != 1 {
+		t.Fatalf("truncated: %d frames, %d errors", n, errs)
+	}
+}

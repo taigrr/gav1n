@@ -21,10 +21,12 @@ go get github.com/taigrr/gav1n@latest
 
 ## Highlights
 
-- **Bit-exact decoding.** Output matches libaom byte for byte on the AV1
-  conformance vectors, for every profile, bit depth and chroma format.
+- **Bit-exact decoding.** Output matches libaom byte for byte on all 240
+  official AV1 conformance vectors (8 and 10-bit, including monochrome, SVC,
+  film grain and intra block copy), and on generated streams covering the
+  High and Professional profiles, 12-bit, 4:2:2 and 4:4:4.
 - **Every coding tool.** The decoder implements the whole specification, and
-  the encoder can search every tool the bitstream allows.
+  the encoder can use every coding tool the bitstream allows.
 - **Deterministic threading.** Decoder output and encoder bitstreams are
   identical for any thread count.
 - **Plays anywhere.** gav1n-encoded streams decode identically with aomdec
@@ -37,47 +39,44 @@ go get github.com/taigrr/gav1n@latest
 ### Decode
 
 ```go
-r, err := ivf.NewReader(in)
-if err != nil {
-	log.Fatal(err)
+for f, err := range gav1n.DecodeIVF(file, gav1n.DecoderOptions{}) {
+	if err != nil {
+		log.Fatal(err)
+	}
+	img := f.Image() // *image.YCbCr, or read f.Planes directly
+	use(img)
+	f.Release() // hand the buffers back to the decoder
 }
+```
+
+`DecodeIVF` opens a decoder, flushes it at end of stream and closes it when
+the loop ends, including on `break`. To feed temporal units yourself (from
+a network stream, Annex B, or another container), call `Decode` and range
+over the frames that are ready:
+
+```go
 dec, err := gav1n.NewDecoder(gav1n.DecoderOptions{}) // Threads: 0 = all CPUs
 if err != nil {
 	log.Fatal(err)
 }
 defer dec.Close()
 
-drain := func() {
-	for {
-		f, err := dec.NextFrame()
-		if errors.Is(err, gav1n.ErrNeedMoreData) {
-			return
-		}
+for _, tu := range units {
+	if err := dec.Decode(tu); err != nil {
+		log.Fatal(err)
+	}
+	for f, err := range dec.Frames() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		img := f.Image() // *image.YCbCr, or read f.Planes directly
-		use(img)
-		f.Release() // hand the buffers back to the decoder
+		use(f)
+		f.Release()
 	}
 }
-for {
-	tu, err := r.Next()
-	if err == io.EOF {
-		break
-	} else if err != nil {
-		log.Fatal(err)
-	}
-	if err := dec.DecodePTS(tu.Data, tu.Timestamp); err != nil {
-		log.Fatal(err)
-	}
-	drain()
-}
-if err := dec.Flush(); err != nil {
-	log.Fatal(err)
-}
-drain()
+dec.Flush() // then range over dec.Frames() once more for the tail
 ```
+
+`ivf.Reader.All` is the matching iterator over the units of an IVF file.
 
 Decoded frames are pooled. Call `Release` on each one when you are done:
 plane slices and `Image()` results share its memory, so don't keep them
@@ -184,7 +183,7 @@ busy machine, so treat them as rough.
 |---|---|---|
 | dav1d (hand-written assembly) | 1.85 s | 0.85 s |
 | **gav1n** | **2.34 s** | **1.81 s** |
-| libaom `aomdec` | — | 2.84 s |
+| libaom `aomdec` (default settings) | 2.84 s | — |
 
 Single-threaded, the decoder is faster than libaom and within about 25% of
 dav1d. Multi-threaded scaling is the main thing left to improve.
@@ -228,11 +227,12 @@ GOEXPERIMENT=simd go test -p 2 -timeout 60m ./internal/encoder
 
 - **Conformance vectors** are not checked in. `fetchvectors` downloads them
   into `testdata/vectors` (`-filter substr` picks a subset), and
-  `GAV1N_VECTORS=substr` filters the test run.
+  `GAV1N_VECTORS=substr` filters the test run. Official vectors are checked
+  against their `.md5`; the generated streams in `testdata/gen` are checked
+  against `aomdec`, which must be installed.
 - **Timeouts:** the encoder suite needs more than the default 10 minutes, and
   over 40 minutes with `-race`.
-- **Fuzzing:** `go test -fuzz FuzzDecode ./internal/decoder` and
-  `go test -fuzz FuzzEncode ./internal/encoder`.
+- **Fuzzing:** `go test -fuzz FuzzDecode .` and `go test -fuzz FuzzEncode .`.
 - **Randomized tool combinations:** `GAV1N_SOUP=N` for the encoder,
   `GAV1N_APISOUP=N` for the public API.
 - **Debug builds:** `-tags gav1ndebug` for timelines and debug knobs,

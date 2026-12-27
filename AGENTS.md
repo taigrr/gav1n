@@ -98,7 +98,7 @@ state, CDFs, or DSP kernels.
 - Test commands and timeouts:
   - encoder suite: `GOEXPERIMENT=simd go test -p 2 -timeout 60m ./internal/encoder`
     (exceeds the default 10m); `-race` determinism tests need `-timeout` > 40m.
-  - fuzz: `FuzzDecode` (internal/decoder), `FuzzEncode` (internal/encoder).
+  - fuzz: `FuzzDecode`, `FuzzEncode` (root package: `go test -fuzz FuzzDecode .`).
   - randomized tool soups: `GAV1N_SOUP=n`, `GAV1N_SOUP_SEED`, `GAV1N_SOUP_LONG=1`
     (encoder, soup_test.go; `GAV1N_BISECT=seed` bisects a failing case);
     `GAV1N_APISOUP=n` / `GAV1N_APISOUP_SEED` (root apisoup_test.go).
