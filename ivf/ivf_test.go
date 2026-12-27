@@ -125,3 +125,48 @@ func TestVectors(t *testing.T) {
 		}
 	}
 }
+
+// shortWriter simulates an underlying writer violating io.Writer's contract
+// by returning a short count without an error.
+type shortWriter struct {
+	seekBuf
+	calls   int
+	shortAt int
+	err     error
+}
+
+func (s *shortWriter) Write(p []byte) (int, error) {
+	s.calls++
+	if s.calls == s.shortAt {
+		return len(p) - 1, s.err
+	}
+	return s.seekBuf.Write(p)
+}
+
+func TestWriterShortWrites(t *testing.T) {
+	for _, stage := range []string{"header", "frame header", "frame data", "close"} {
+		t.Run(stage, func(t *testing.T) {
+			shortAt := map[string]int{"header": 1, "frame header": 2, "frame data": 3, "close": 4}[stage]
+			for _, underlying := range []error{nil, io.ErrClosedPipe} {
+				sink := &shortWriter{shortAt: shortAt, err: underlying}
+				writer, err := NewWriter(sink, Header{})
+				if err == nil {
+					err = writer.WriteFrame(7, []byte{1, 2, 3})
+					if stage == "close" && err == nil {
+						err = writer.Close()
+					}
+				}
+				want := underlying
+				if want == nil {
+					want = io.ErrShortWrite
+				}
+				if !errors.Is(err, want) {
+					t.Errorf("underlying %v: got %v, want %v", underlying, err, want)
+				}
+				if writer != nil && stage != "close" && writer.Frames() != 0 {
+					t.Error("failed frame counted as written")
+				}
+			}
+		})
+	}
+}

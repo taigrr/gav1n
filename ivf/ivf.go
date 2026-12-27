@@ -140,7 +140,7 @@ func NewWriter(w io.Writer, h Header) (*Writer, error) {
 	if h.TimebaseDen == 0 || h.TimebaseNum == 0 {
 		h.TimebaseDen, h.TimebaseNum = 30, 1
 	}
-	if _, err := w.Write(encodeHeader(h)); err != nil {
+	if err := writeFull(w, encodeHeader(h)); err != nil {
 		return nil, err
 	}
 	return &Writer{w: w, Header: h}, nil
@@ -168,10 +168,10 @@ func (w *Writer) WriteFrame(timestamp int64, data []byte) error {
 	var hdr [FrameHeaderSize]byte
 	binary.LittleEndian.PutUint32(hdr[0:], uint32(len(data)))
 	binary.LittleEndian.PutUint64(hdr[4:], uint64(timestamp))
-	if _, err := w.w.Write(hdr[:]); err != nil {
+	if err := writeFull(w.w, hdr[:]); err != nil {
 		return err
 	}
-	if _, err := w.w.Write(data); err != nil {
+	if err := writeFull(w.w, data); err != nil {
 		return err
 	}
 	w.frames++
@@ -196,9 +196,18 @@ func (w *Writer) Close() error {
 	if _, err := ws.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err := ws.Write(encodeHeader(w.Header)); err != nil {
+	if err := writeFull(ws, encodeHeader(w.Header)); err != nil {
 		return err
 	}
 	_, err = ws.Seek(cur, io.SeekStart)
+	return err
+}
+
+// writeFull detects short writes even if the underlying writer omits an error.
+func writeFull(w io.Writer, data []byte) error {
+	n, err := w.Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
 	return err
 }
