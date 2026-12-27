@@ -17,11 +17,11 @@ package gav1n
 import (
 	"errors"
 	"fmt"
-	"github.com/taigrr/gav1n/internal/encoder"
 	"image"
 	"sync"
 
 	"github.com/taigrr/gav1n/internal/decoder"
+	"github.com/taigrr/gav1n/internal/encoder"
 	"github.com/taigrr/gav1n/obu"
 )
 
@@ -99,7 +99,11 @@ type Frame struct {
 	src     *decoder.Frame // decoded frame behind the planes (before film grain)
 }
 
-// Release returns the frame's buffers. The frame must not be used after.
+// Release returns the frame's buffers to the decoder for reuse. Neither the
+// frame nor any slice or image.Image obtained from it may be used after.
+// Call it for every frame returned by NextFrame: a frame that is never
+// released is not leaked, but its buffers are not reused, so the decoder
+// has to allocate new ones. Release is safe to call more than once.
 func (f *Frame) Release() {
 	if f.release != nil {
 		f.release()

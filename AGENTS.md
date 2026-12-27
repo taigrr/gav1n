@@ -57,6 +57,7 @@ type Frame struct {
 }
 func (f *Frame) Image() image.Image   // *image.YCbCr for 8-bit, YCbCr16-ish type otherwise
 func (f *Frame) Release()
+func NewFrame(w, h, bitDepth int, f ChromaFormat) (*Frame, error); func FrameFromImage(image.Image) (*Frame, error)
 // encoding
 type EncoderOptions struct { Width, Height, BitDepth int; Format ChromaFormat; Speed int /*0..10*/;
     RateControl RateControl /*CQP/CRF/VBR/CBR*/; Quality, BitrateKbps int; KeyframeInterval int; Threads int; Tune Tune }

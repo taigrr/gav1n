@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
 	"log"
 
 	"github.com/taigrr/gav1n"
@@ -146,4 +148,49 @@ func Example_obu() {
 	// SEQUENCE_HEADER
 	// FRAME
 	// annexb
+}
+
+// ExampleFrameFromImage converts a standard library image to an encoder
+// input frame.
+func ExampleFrameFromImage() {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{uint8(x * 4), uint8(y * 5), 128, 255})
+		}
+	}
+	f, err := gav1n.FrameFromImage(img)
+	if err != nil {
+		log.Fatal(err)
+	}
+	enc, err := gav1n.NewEncoder(gav1n.EncoderOptions{Width: f.Width, Height: f.Height, Speed: 9, Threads: 1})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer enc.Close()
+	if _, err := enc.Encode(f); err != nil {
+		log.Fatal(err)
+	}
+	pk, err := enc.Flush()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(f.Format, f.Planes[1].Width, f.Planes[1].Height, len(pk) > 0)
+	// Output: 4:2:0 32 24 true
+}
+
+// ExampleNewFrame allocates a 10-bit frame and fills its luma plane.
+func ExampleNewFrame() {
+	f, err := gav1n.NewFrame(1920, 1080, 10, gav1n.Chroma420)
+	if err != nil {
+		log.Fatal(err)
+	}
+	y := f.Planes[0]
+	for row := 0; row < y.Height; row++ {
+		for x := 0; x < y.Width; x++ {
+			y.Pix16[row*y.Stride+x] = 512
+		}
+	}
+	fmt.Println(len(f.Planes[1].Pix16), f.Planes[2].Width)
+	// Output: 518400 960
 }
